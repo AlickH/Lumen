@@ -1,0 +1,23 @@
+[
+  {
+    "stepTitle": "Lumen 域名与代理",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "Lumen 在后台以 Node.js 服务运行，通过飞牛统一网关提供管理面板，仅管理员可打开。"
+      },
+      {
+        "type": "tips",
+        "helpText": "动态域名需要先准备好 DNS 服务商的 API 凭据（Cloudflare 区域令牌、阿里云 AccessKey、DNSPod Token 等）。"
+      },
+      {
+        "type": "tips",
+        "helpText": "SSL 证书默认使用 Let's Encrypt DNS-01 验证；HTTPS 反向代理会占用你选择的端口（例如 443），请确认端口未被其他应用占用。"
+      },
+      {
+        "type": "tips",
+        "helpText": "FRP 需要有自己的 frps 服务器；本应用只托管 frpc 客户端。"
+      }
+    ]
+  }
+]

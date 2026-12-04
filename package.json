@@ -1,0 +1,16 @@
+{
+  "name": "lumen",
+  "version": "1.0.1",
+  "private": true,
+  "description": "Dynamic DNS, reverse proxy, ACME certificates and FRP client for fnOS",
+  "scripts": {
+    "install:all": "npm --prefix backend install && npm --prefix frontend install",
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build:frontend": "npm --prefix frontend run build",
+    "build": "node scripts/build.mjs",
+    "fetch:frp": "node scripts/fetch-frp.mjs",
+    "test": "npm --prefix backend test",
+    "icons": "python3 scripts/make-icons.py"
+  }
+}

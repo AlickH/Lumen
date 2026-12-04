@@ -1,0 +1,7 @@
+#!/bin/bash
+
+chmod 755 "${TRIM_APPDEST}/frp/frpc" 2>/dev/null || true
+mkdir -p "${TRIM_PKGVAR}/logs" "${TRIM_PKGVAR}/frp/instances" "${TRIM_PKGVAR}/certificates"
+rm -f "${TRIM_APPDEST}/app.sock"
+echo "$(date '+%Y-%m-%d %H:%M:%S') - Lumen upgraded" >> "${TRIM_PKGVAR}/logs/server.out"
+exit 0

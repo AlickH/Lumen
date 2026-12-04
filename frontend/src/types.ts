@@ -1,0 +1,230 @@
+export type DdnsProviderId = 'cloudflare' | 'aliyun' | 'dnspod' | 'dynv6' | 'callback';
+
+export interface CredentialField {
+  key: string;
+  label: string;
+  type: 'text' | 'password' | 'textarea';
+  required: boolean;
+  hint?: string;
+}
+
+export interface DdnsProvider {
+  id: DdnsProviderId;
+  label: string;
+  credentialFields: CredentialField[];
+  supportsProxied: boolean;
+}
+
+export type DdnsRecordType = 'A' | 'AAAA' | 'A+AAAA';
+
+export interface DdnsHistoryItem {
+  at: number;
+  ok: boolean;
+  message: string;
+}
+
+export interface DdnsRecord {
+  id: string;
+  name: string;
+  enabled: boolean;
+  provider: DdnsProviderId;
+  providerLabel: string;
+  zone: string;
+  domain: string;
+  recordType: DdnsRecordType;
+  ttl: number;
+  proxied: boolean;
+  ipInterface: string;
+  credentials: Record<string, string>;
+  successKeyword: string;
+  method: string;
+  lastRunAt: number;
+  lastResult: '' | 'ok' | 'error' | 'pending';
+  lastMessage: string;
+  lastIp: string;
+  lastIpV6: string;
+  changedAt: number;
+  history: DdnsHistoryItem[];
+}
+
+export type CertificateSource = 'acme' | 'upload' | 'path';
+export type CertificateStatus = 'missing' | 'valid' | 'expiring' | 'expired' | 'error' | 'pending';
+
+export interface Certificate {
+  id: string;
+  name: string;
+  domains: string[];
+  source: CertificateSource;
+  challenge: 'dns-01' | 'http-01';
+  provider: string;
+  credentials: Record<string, string>;
+  zone: string;
+  httpPort: number;
+  keyType: 'ec-256' | 'rsa-2048';
+  importPath: string;
+  keyPath: string;
+  enabled: boolean;
+  status: CertificateStatus;
+  effectiveStatus: CertificateStatus;
+  notBefore: number;
+  notAfter: number;
+  issuer: string;
+  serial: string;
+  lastIssuedAt: number;
+  lastCheckedAt: number;
+  lastError: string;
+  autoRenew: boolean;
+  hasCertificate: boolean;
+  hasKey: boolean;
+  daysLeft: number | null;
+}
+
+export type RuleType = 'proxy' | 'redirect' | 'static';
+
+export interface WebRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  listenHost: string;
+  port: number;
+  tls: boolean;
+  certificateId: string;
+  ruleType: RuleType;
+  domain: string;
+  pathPrefix: string;
+  target: string;
+  rewrite: boolean;
+  preserveHost: boolean;
+  ignoreTlsVerify: boolean;
+  addXForwarded: boolean;
+  addXRealIp: boolean;
+  basicAuth: string;
+  cors: boolean;
+  websocket: boolean;
+  statusCode: number;
+  connectTimeoutMs: number;
+  active: boolean;
+  listenError: string;
+  requests: number;
+  lastRequestAt: number;
+}
+
+export type FrpProxyType = 'tcp' | 'udp' | 'http' | 'https' | 'tcpmux' | 'stcp' | 'xtcp' | 'sudp';
+
+export interface FrpProxy {
+  id: string;
+  name: string;
+  type: FrpProxyType;
+  enabled: boolean;
+  localIP: string;
+  localPort: number;
+  remotePort: number;
+  customDomains: string[];
+  subdomain: string;
+  locations: string[];
+  httpUser: string;
+  httpPassword: string;
+  hostHeaderRewrite: string;
+  secretKey: string;
+  allowUsers: string[];
+  useEncryption: boolean;
+  useCompression: boolean;
+  bandwidthLimit: string;
+  status?: { name: string; status: string; err: string; local_addr: string; remote_addr: string } | null;
+}
+
+export interface FrpVisitor {
+  id: string;
+  name: string;
+  type: 'stcp' | 'xtcp' | 'sudp';
+  enabled: boolean;
+  serverName: string;
+  serverUser: string;
+  secretKey: string;
+  bindAddr: string;
+  bindPort: number;
+  useEncryption: boolean;
+  useCompression: boolean;
+  protocol: 'quic' | 'kcp';
+  keepTunnelOpen: boolean;
+}
+
+export interface FrpInstance {
+  id: string;
+  name: string;
+  enabled: boolean;
+  autoStart: boolean;
+  serverAddr: string;
+  serverPort: number;
+  user: string;
+  token: string;
+  protocol: 'tcp' | 'kcp' | 'quic' | 'websocket' | 'wss';
+  tls: boolean;
+  tlsServerName: string;
+  tlsTrustedCaFile: string;
+  proxyUrl: string;
+  poolCount: number;
+  logLevel: string;
+  adminPort: number;
+  adminUser: string;
+  adminPassword: string;
+  proxies: FrpProxy[];
+  visitors: FrpVisitor[];
+  status: 'stopped' | 'starting' | 'running' | 'error';
+  running: boolean;
+  pid: number | null;
+  lastError: string;
+  startedAt: number;
+}
+
+export interface Settings {
+  ddnsEnabled: boolean;
+  ddnsIntervalSeconds: number;
+  ipSourcesV4: string[];
+  ipSourcesV6: string[];
+  ipInterface: string;
+  publicIpOverride: string;
+  webEnabled: boolean;
+  sslEnabled: boolean;
+  sslRenewDays: number;
+  sslCheckHours: number;
+  acmeEmail: string;
+  acmeDirectory: string;
+  acmePreferredChain: string;
+  acmeUseStaging: boolean;
+  frpEnabled: boolean;
+  logLevel: string;
+}
+
+export interface Status {
+  app: { version: string; packaged: boolean };
+  runtime: { platform: string; arch: string; node: string; hostname: string; uptimeSec: number };
+  settings: Settings;
+  summary: {
+    ddnsTotal: number;
+    ddnsError: number;
+    certificates: number;
+    certificatesExpiring: number;
+    webRules: number;
+    webActive: number;
+    frpInstances: number;
+    frpRunning: number;
+  };
+  proxyStats: { requests: number; activeConnections: number; listeners: number };
+  lastErrors: Array<{ id: number; time: number; level: string; source: string; message: string }>;
+}
+
+export interface LogEntry {
+  id: number;
+  time: number;
+  level: string;
+  source: string;
+  message: string;
+}
+
+export interface Me {
+  id: string;
+  username: string;
+  isAdmin: boolean;
+  local: boolean;
+}

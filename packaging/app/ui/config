@@ -1,0 +1,17 @@
+{
+  ".url": {
+    "lumen.main": {
+      "title": "Lumen",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/lumen",
+      "gatewaySocket": "app.sock",
+      "url": "/app/lumen",
+      "allUsers": false,
+      "control": {
+        "accessPerm": "readonly"
+      }
+    }
+  }
+}

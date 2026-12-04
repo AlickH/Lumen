@@ -1,0 +1,16 @@
+{
+  "name": "lumen-backend",
+  "version": "1.0.1",
+  "private": true,
+  "type": "commonjs",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "APP_ENV=dev ALLOW_NO_AUTH=1 GATEWAY_PREFIX=/app/lumen PORT=5002 node src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "acme-client": "^5.4.0",
+    "express": "^5.1.0"
+  }
+}

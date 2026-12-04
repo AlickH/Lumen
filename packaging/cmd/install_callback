@@ -1,0 +1,6 @@
+#!/bin/bash
+
+mkdir -p "${TRIM_PKGVAR}/logs"
+LOG_FILE="${TRIM_PKGVAR}/logs/server.out"
+echo "$(date '+%Y-%m-%d %H:%M:%S') - Lumen installed" >> "$LOG_FILE"
+exit 0

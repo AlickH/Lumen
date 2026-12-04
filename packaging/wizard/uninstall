@@ -1,0 +1,14 @@
+[
+  {
+    "stepTitle": "卸载 Lumen",
+    "items": [
+      {
+        "type": "switch",
+        "field": "remove_data",
+        "label": "同时删除动态域名、Web 规则、证书与 FRP 配置",
+        "helpText": "关闭时保留数据目录，重新安装后可以继续使用。证书私钥也将一并保留。",
+        "initValue": "false"
+      }
+    ]
+  }
+]
