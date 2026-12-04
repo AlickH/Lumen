@@ -1,6 +1,6 @@
 {
   "name": "lumen-backend",
-  "version": "1.0.1",
+  "version": "1.0.3",
   "private": true,
   "type": "commonjs",
   "main": "src/index.js",

@@ -221,6 +221,7 @@ const en: Record<string, unknown> = {
     statusError: 'Failed',
     statusPending: 'Issuing',
     statusMissing: 'Missing files',
+    checked: 'Certificate check finished',
     issued: 'Certificate updated',
     deleted: 'Certificate deleted',
     saved: 'Certificate saved',

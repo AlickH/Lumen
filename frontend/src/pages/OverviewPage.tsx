@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Activity, ArrowUpRight, FileKey2, Globe2, Network, RefreshCw, RotateCw } from 'lucide-react';
+import { Activity, ArrowUpRight, FileKey2, Globe2, Network, RefreshCw, RotateCw, ShieldCheck } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
@@ -144,6 +144,16 @@ export function OverviewPage() {
               onClick={() => { void run('web', () => api.patch('settings', { webEnabled: status?.settings.webEnabled ?? true }), t('web.reloaded')); }}
             >
               {t('overview.quickWeb')}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="justify-start"
+              loading={busy === 'cert'}
+              icon={<ShieldCheck className="h-3.5 w-3.5" />}
+              onClick={() => { void run('cert', () => api.post('certificates/check', {}, { timeoutMs: 300000 }), t('certificates.checked')); }}
+            >
+              {t('overview.quickCert')}
             </Button>
             <Button
               variant="secondary"

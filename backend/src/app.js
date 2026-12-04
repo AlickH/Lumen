@@ -126,6 +126,9 @@ function createApp({ env, service, logger }) {
   api.post('/certificates/:id/issue', asyncRoute(async (req, res) => {
     res.json({ certificate: await service.certificates.issue(req.params.id, { force: true }) });
   }));
+  api.post('/certificates/check', asyncRoute(async (req, res) => {
+    res.json(await service.certificates.checkAll());
+  }));
   api.post('/certificates/:id/refresh', asyncRoute(async (req, res) => {
     res.json({ certificate: await service.certificates.refreshFromPath(req.params.id) });
   }));

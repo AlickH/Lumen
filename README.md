@@ -143,8 +143,8 @@ node scripts/build.mjs --arch=x86
 产物：
 
 ```text
-dist/lumen_1.0.0_x86.fpk
-dist/lumen_1.0.0_arm.fpk
+dist/lumen_1.0.3_x86.fpk
+dist/lumen_1.0.3_arm.fpk
 dist/SHA256SUMS
 ```
 
@@ -179,6 +179,9 @@ npm run dev:frontend
 npm --prefix backend test
 ```
 
+默认跳过的 4 个用例需要外部二进制（Pebble ACME 服务、challtestsrv、frpc/frps），
+用法见下节。
+
 默认跳过需要外部二进制的集成测试。需要真实跑通 ACME 与 frpc 时：
 
 ```bash
@@ -206,7 +209,9 @@ node --test backend/test/frp-integration.test.js
 | POST | `/ddns/:id/sync` `/ddns/run` | 同步单条 / 全部 |
 | GET/POST | `/certificates` | 证书列表 / 新增 |
 | PATCH/DELETE | `/certificates/:id` | 修改 / 删除 |
-| POST | `/certificates/:id/issue` `/refresh` | 签发或续签 / 重新读取路径证书 |
+| POST | `/certificates/:id/issue` | 立即签发或续签 |
+| POST | `/certificates/check` | 按续签窗口检查全部 ACME 证书，临近过期即续签 |
+| POST | `/certificates/:id/refresh` | 重新读取路径证书 |
 | GET | `/certificates/:id/download?type=crt\|key` | 下载证书或私钥 |
 | GET/POST | `/web` | Web 规则列表 / 新增 |
 | PATCH/DELETE | `/web/:id` | 修改 / 删除（修改会重建监听） |

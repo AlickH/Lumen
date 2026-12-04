@@ -221,6 +221,7 @@ const zh = {
     statusError: '签发失败',
     statusPending: '签发中',
     statusMissing: '缺少文件',
+    checked: '证书检查完成',
     issued: '证书已更新',
     deleted: '证书已删除',
     saved: '证书已保存',
