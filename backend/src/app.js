@@ -186,6 +186,25 @@ function createApp({ env, service, logger }) {
   api.post('/frp/:id/reload', asyncRoute(async (req, res) => {
     res.json({ instance: await service.frp.reload(req.params.id) });
   }));
+  api.post('/frp/:id/proxies', asyncRoute(async (req, res) => {
+    res.status(201).json({ instance: await service.frp.addProxy(req.params.id, req.body || {}) });
+  }));
+  api.patch('/frp/:id/proxies/:proxyId', asyncRoute(async (req, res) => {
+    res.json({ instance: await service.frp.updateProxy(req.params.id, req.params.proxyId, req.body || {}) });
+  }));
+  api.delete('/frp/:id/proxies/:proxyId', asyncRoute(async (req, res) => {
+    res.json({ instance: await service.frp.removeProxy(req.params.id, req.params.proxyId) });
+  }));
+  api.post('/frp/:id/visitors', asyncRoute(async (req, res) => {
+    res.status(201).json({ instance: await service.frp.addVisitor(req.params.id, req.body || {}) });
+  }));
+  api.patch('/frp/:id/visitors/:visitorId', asyncRoute(async (req, res) => {
+    res.json({ instance: await service.frp.updateVisitor(req.params.id, req.params.visitorId, req.body || {}) });
+  }));
+  api.delete('/frp/:id/visitors/:visitorId', asyncRoute(async (req, res) => {
+    res.json({ instance: await service.frp.removeVisitor(req.params.id, req.params.visitorId) });
+  }));
+
   api.get('/frp/:id/config', asyncRoute(async (req, res) => {
     const config = service.frp.renderConfig(req.params.id);
     if (!config) return res.status(404).json({ error: 'FRP 实例不存在' });

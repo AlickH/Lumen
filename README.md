@@ -61,7 +61,9 @@
 ### FRP 内网穿透
 
 - 托管 frpc 客户端（随包附带 0.72.0），只负责客户端，服务端需自备 frps。
-- 每个实例可配置服务器地址/端口、Token、传输协议（TCP/KCP/QUIC/WebSocket/WSS）、TLS、连接池、日志级别。
+- 两级结构：先添加一份**服务器连接**（地址/端口、Token、传输协议 TCP/KCP/QUIC/WebSocket/WSS、TLS、连接池、日志级别），
+  再在这台服务器下挂任意多个**服务**；同一份连接配置被所有服务共用。
+- 增删改服务走 frpc 热重载，不重启进程；只有连线参数变化才会重启。
 - 代理类型：TCP、UDP、HTTP、HTTPS、TCPMux、STCP、XTCP、SUDP；支持自定义域名、子域名、路径、HTTP 认证、Host 头改写、SecretKey、允许用户、加密与压缩。
 - 访问者（Visitor）：STCP / XTCP / SUDP，支持 P2P 与 QUIC/KCP 协议。
 - 实例可启动、停止、重启、热重载；随应用自启动。
@@ -216,7 +218,11 @@ node --test backend/test/frp-integration.test.js
 | GET/POST | `/web` | Web 规则列表 / 新增 |
 | PATCH/DELETE | `/web/:id` | 修改 / 删除（修改会重建监听） |
 | GET/POST | `/frp` | FRP 实例列表（含 frpc 版本）/ 新增 |
-| PATCH/DELETE | `/frp/:id` | 修改 / 删除 |
+| PATCH/DELETE | `/frp/:id` | 修改 / 删除服务器配置 |
+| POST | `/frp/:id/proxies` | 在服务器下添加服务 |
+| PATCH/DELETE | `/frp/:id/proxies/:proxyId` | 修改 / 删除服务（热重载） |
+| POST | `/frp/:id/visitors` | 添加访问者 |
+| PATCH/DELETE | `/frp/:id/visitors/:visitorId` | 修改 / 删除访问者 |
 | POST | `/frp/:id/start` `stop` `restart` `reload` | 实例控制 |
 | GET | `/frp/:id/config` `/frp/:id/logs` | 实际配置 / 实例日志 |
 | GET | `/backup` | 导出备份 |

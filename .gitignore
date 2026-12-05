@@ -6,3 +6,4 @@ dev-data/
 frontend/dist/
 *.log
 .DS_Store
+frontend/tsconfig.tsbuildinfo

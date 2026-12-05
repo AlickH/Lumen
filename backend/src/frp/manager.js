@@ -168,15 +168,138 @@ class FrpManager {
     return this.getPublic(created.id);
   }
 
+  // 只有连线参数变化才需要重启 frpc；仅增删服务时代价更小的热重载即可。
   async update(id, payload) {
     const current = this.store.get(id);
     if (!current) return null;
     const merged = this.validate({ ...current, ...payload, id });
-    const wasRunning = Boolean(this.runtimeFor(id).child && this.runtimeFor(id).child.exitCode === null);
-    if (wasRunning) await this.stop(id);
+    const runtime = this.runtimeFor(id);
+    const wasRunning = Boolean(runtime.child && runtime.child.exitCode === null);
     const updated = await this.store.update(id, merged);
-    if (wasRunning && updated.enabled) await this.start(id);
+    if (!wasRunning) return this.getPublic(id);
+
+    if (!this.connectionChanged(current, updated)) {
+      try {
+        await this.reload(id);
+        return this.getPublic(id);
+      } catch (error) {
+        this.logger.warn('frp', `${updated.name} 热重载失败，改为重启：${error.message}`);
+      }
+    }
+    await this.stop(id);
+    await this.start(id);
     return this.getPublic(id);
+  }
+
+  connectionChanged(before, after) {
+    const keys = [
+      'serverAddr', 'serverPort', 'user', 'token', 'protocol', 'tls',
+      'tlsServerName', 'tlsTrustedCaFile', 'proxyUrl', 'poolCount', 'logLevel', 'enabled',
+    ];
+    return keys.some((key) => before[key] !== after[key]);
+  }
+
+  async addProxy(id, payload) {
+    const instance = this.store.get(id);
+    if (!instance) throw new AppError('FRP 实例不存在', { status: 404 });
+    const proxy = normalizeProxy(payload);
+    if (!proxy.name) throw new AppError('代理规则需要填写名称', { status: 400 });
+    if (instance.proxies.some((item) => item.name === proxy.name)) {
+      throw new AppError(`代理名称重复：${proxy.name}`, { status: 409, code: 'conflict' });
+    }
+    const updated = await this.store.update(id, { proxies: [...instance.proxies, proxy] });
+    return this.afterProxyChange(updated);
+  }
+
+  async updateProxy(id, proxyId, payload) {
+    const instance = this.store.get(id);
+    if (!instance) throw new AppError('FRP 实例不存在', { status: 404 });
+    const index = instance.proxies.findIndex((item) => item.id === proxyId);
+    if (index === -1) throw new AppError('代理规则不存在', { status: 404 });
+    const merged = normalizeProxy({ ...instance.proxies[index], ...payload, id: proxyId });
+    if (instance.proxies.some((item, i) => i !== index && item.name === merged.name)) {
+      throw new AppError(`代理名称重复：${merged.name}`, { status: 409, code: 'conflict' });
+    }
+    const proxies = [...instance.proxies];
+    proxies[index] = merged;
+    const updated = await this.store.update(id, { proxies });
+    return this.afterProxyChange(updated);
+  }
+
+  async removeProxy(id, proxyId) {
+    const instance = this.store.get(id);
+    if (!instance) throw new AppError('FRP 实例不存在', { status: 404 });
+    const proxies = instance.proxies.filter((item) => item.id !== proxyId);
+    if (proxies.length === instance.proxies.length) throw new AppError('代理规则不存在', { status: 404 });
+    const updated = await this.store.update(id, { proxies });
+    return this.afterProxyChange(updated);
+  }
+
+  async addVisitor(id, payload) {
+    const instance = this.store.get(id);
+    if (!instance) throw new AppError('FRP 实例不存在', { status: 404 });
+    const visitor = normalizeVisitor(payload);
+    if (!visitor.name) throw new AppError('访问者需要填写名称', { status: 400 });
+    if (instance.visitors.some((item) => item.name === visitor.name)) {
+      throw new AppError(`访问者名称重复：${visitor.name}`, { status: 409, code: 'conflict' });
+    }
+    const updated = await this.store.update(id, { visitors: [...instance.visitors, visitor] });
+    return this.afterProxyChange(updated);
+  }
+
+  async updateVisitor(id, visitorId, payload) {
+    const instance = this.store.get(id);
+    if (!instance) throw new AppError('FRP 实例不存在', { status: 404 });
+    const index = instance.visitors.findIndex((item) => item.id === visitorId);
+    if (index === -1) throw new AppError('访问者不存在', { status: 404 });
+    const merged = normalizeVisitor({ ...instance.visitors[index], ...payload, id: visitorId });
+    if (instance.visitors.some((item, i) => i !== index && item.name === merged.name)) {
+      throw new AppError(`访问者名称重复：${merged.name}`, { status: 409, code: 'conflict' });
+    }
+    const visitors = [...instance.visitors];
+    visitors[index] = merged;
+    const updated = await this.store.update(id, { visitors });
+    return this.afterProxyChange(updated);
+  }
+
+  async removeVisitor(id, visitorId) {
+    const instance = this.store.get(id);
+    if (!instance) throw new AppError('FRP 实例不存在', { status: 404 });
+    const visitors = instance.visitors.filter((item) => item.id !== visitorId);
+    if (visitors.length === instance.visitors.length) throw new AppError('访问者不存在', { status: 404 });
+    const updated = await this.store.update(id, { visitors });
+    return this.afterProxyChange(updated);
+  }
+
+  async afterProxyChange(instance) {
+    const runtime = this.runtimeFor(instance.id);
+    const running = Boolean(runtime.child && runtime.child.exitCode === null);
+    if (!running) return this.getPublic(instance.id);
+    try {
+      await this.reload(instance.id);
+    } catch (error) {
+      this.logger.warn('frp', `${instance.name} 热重载失败，改为重启：${error.message}`);
+      await this.stop(instance.id);
+      await this.start(instance.id);
+    }
+    // frpc 重新建立服务需要一点时间，轮询到状态稳定或有结果再返回，避免界面短暂显示空白。
+    await this.awaitProxyStatus(instance.id, instance.proxies.length + instance.visitors.length, 6000);
+    return this.getPublic(instance.id);
+  }
+
+  async awaitProxyStatus(id, expected, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    let last = null;
+    while (Date.now() < deadline) {
+      const status = await this.refreshStatus(id);
+      if (status) {
+        last = status;
+        const entries = Object.values(status).flat();
+        if (entries.length >= expected) return status;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    return last;
   }
 
   async remove(id) {

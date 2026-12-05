@@ -136,3 +136,100 @@ test('frpc verify rejects a broken generated config', { skip: !fs.existsSync(FRP
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('proxies can be added to a running instance without restarting frpc', { skip: !fs.existsSync(FRPC) || !fs.existsSync(FRPS), timeout: 120000 }, async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumen-frp-group-'));
+  const logger = { info() {}, warn() {}, error() {}, debug() {} };
+  const settings = await new SettingsStore(dataDir).init();
+  const manager = new FrpManager({ dataDir, logger, settings, frpcBin: FRPC });
+  await manager.init();
+
+  const backend = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('svc-ok');
+  });
+  await new Promise((resolve) => backend.listen(0, '127.0.0.1', resolve));
+  const svcPort = backend.address().port;
+
+  const bindPort = await freePort();
+  const remoteA = await freePort();
+  const remoteB = await freePort();
+  const frpsConfig = path.join(dataDir, 'frps.toml');
+  fs.writeFileSync(frpsConfig, `bindPort = ${bindPort}\nauth.method = "token"\nauth.token = "g"\n`);
+  const frps = spawn(FRPS, ['-c', frpsConfig], { stdio: 'ignore' });
+  await waitFor(async () => {
+    try {
+      const socket = net.connect(bindPort, '127.0.0.1');
+      await new Promise((resolve, reject) => {
+        socket.once('connect', () => { socket.destroy(); resolve(); });
+        socket.once('error', reject);
+      });
+      return true;
+    } catch { return false; }
+  });
+
+  let instanceId = '';
+  try {
+    const created = await manager.create({ name: 'grouped', serverAddr: '127.0.0.1', serverPort: bindPort, token: 'g', tls: false });
+    instanceId = created.id;
+    assert.equal(created.proxies.length, 0, 'a server config starts with no services');
+    await manager.start(instanceId);
+
+    // 添加第一个服务：共用同一份服务器配置
+    const childBefore = manager.runtimeFor(instanceId).child;
+    let after = await manager.addProxy(instanceId, {
+      name: 'a', type: 'tcp', localIP: '127.0.0.1', localPort: svcPort, remotePort: remoteA,
+    });
+    assert.deepEqual(after.proxies.map((p) => p.name), ['a']);
+    assert.equal(manager.runtimeFor(instanceId).child, childBefore, 'adding a service must not restart frpc');
+    assert.equal(after.proxies[0].status?.status, 'running');
+
+    // 再添加一个服务到同一份配置
+    after = await manager.addProxy(instanceId, {
+      name: 'b', type: 'tcp', localIP: '127.0.0.1', localPort: svcPort, remotePort: remoteB,
+    });
+    assert.deepEqual(after.proxies.map((p) => p.name), ['a', 'b']);
+    assert.equal(manager.runtimeFor(instanceId).child, childBefore, 'still no restart');
+
+    // 两个服务都能独立打通
+    for (const port of [remoteA, remoteB]) {
+      const body = await new Promise((resolve, reject) => {
+        const request = http.request({ hostname: '127.0.0.1', port, path: '/', method: 'GET' }, (res) => {
+          const chunks = [];
+          res.on('data', (chunk) => chunks.push(chunk));
+          res.on('end', () => resolve(Buffer.concat(chunks).toString()));
+        });
+        request.on('error', reject);
+        request.end();
+      });
+      assert.equal(body, 'svc-ok');
+    }
+
+    // 重名要被拒绝
+    await assert.rejects(
+      () => manager.addProxy(instanceId, { name: 'a', type: 'tcp', localPort: svcPort, remotePort: remoteA }),
+      /代理名称重复/,
+    );
+
+    // 删除一个服务，另一个仍在
+    after = await manager.removeProxy(instanceId, after.proxies.find((p) => p.name === 'a').id);
+    assert.deepEqual(after.proxies.map((p) => p.name), ['b']);
+    assert.equal(manager.runtimeFor(instanceId).child, childBefore, 'removing a service must not restart frpc');
+
+    // 改连接参数才需要重启
+    const childBeforeConn = manager.runtimeFor(instanceId).child;
+    after = await manager.update(instanceId, { poolCount: 3 });
+    assert.notEqual(manager.runtimeFor(instanceId).child, childBeforeConn, 'connection changes restart frpc');
+    assert.equal(after.running, true);
+
+    // 生成的配置里两个服务是独立的 [[proxies]] 分组
+    const config = manager.renderConfig(instanceId);
+    assert.match(config, /\[\[proxies\]\]/);
+  } finally {
+    if (instanceId) await manager.stop(instanceId).catch(() => {});
+    await manager.stopAll();
+    frps.kill('SIGTERM');
+    backend.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

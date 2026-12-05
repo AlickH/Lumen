@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Activity, ChevronDown, FileCode2, Play, Plus, RefreshCw, RotateCw, Square, Trash2, Users } from 'lucide-react';
+import { Activity, ChevronDown, FileCode2, Play, Plus, RefreshCw, RotateCw, Square, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useToast } from '../context/ToastContext';
-import { Badge, Button, Card, ConfirmDialog, CopyButton, EmptyState, Modal, StatusDot, Switch } from '../components/ui';
+import { Badge, Button, Card, ConfirmDialog, CopyButton, EmptyState, Modal, StatusDot } from '../components/ui';
 import { FormSection, SelectInput, TextInput, ToggleRow } from '../components/form';
+import { FrpProxyGroup } from '../components/FrpProxyEditor';
 import { formatDateTime } from '../lib/format';
 import { useI18n } from '../context/I18nContext';
-import type { FrpProxy, FrpProxyType, FrpInstance, FrpVisitor } from '../types';
+import type { FrpInstance } from '../types';
 
 interface FormState {
   id: string;
@@ -23,8 +24,6 @@ interface FormState {
   proxyUrl: string;
   poolCount: string;
   logLevel: string;
-  proxies: FrpProxy[];
-  visitors: FrpVisitor[];
 }
 
 const EMPTY_FORM: FormState = {
@@ -42,52 +41,8 @@ const EMPTY_FORM: FormState = {
   proxyUrl: '',
   poolCount: '0',
   logLevel: 'info',
-  proxies: [],
-  visitors: [],
 };
 
-function newProxy(): FrpProxy {
-  return {
-    id: `p_${Math.random().toString(16).slice(2, 10)}`,
-    name: '',
-    type: 'tcp',
-    enabled: true,
-    localIP: '127.0.0.1',
-    localPort: 0,
-    remotePort: 0,
-    customDomains: [],
-    subdomain: '',
-    locations: [],
-    httpUser: '',
-    httpPassword: '',
-    hostHeaderRewrite: '',
-    secretKey: '',
-    allowUsers: [],
-    useEncryption: false,
-    useCompression: false,
-    bandwidthLimit: '',
-  };
-}
-
-function newVisitor(): FrpVisitor {
-  return {
-    id: `v_${Math.random().toString(16).slice(2, 10)}`,
-    name: '',
-    type: 'stcp',
-    enabled: true,
-    serverName: '',
-    serverUser: '',
-    secretKey: '',
-    bindAddr: '127.0.0.1',
-    bindPort: 0,
-    useEncryption: false,
-    useCompression: false,
-    protocol: 'quic',
-    keepTunnelOpen: false,
-  };
-}
-
-const PROXY_TYPES: FrpProxyType[] = ['tcp', 'udp', 'http', 'https', 'tcpmux', 'stcp', 'xtcp', 'sudp'];
 
 export function FrpPage() {
   const { toast } = useToast();
@@ -136,12 +91,10 @@ export function FrpPage() {
         proxyUrl: instance.proxyUrl,
         poolCount: String(instance.poolCount),
         logLevel: instance.logLevel,
-        proxies: instance.proxies.map((proxy) => ({ ...proxy })),
-        visitors: instance.visitors.map((visitor) => ({ ...visitor })),
       });
       return;
     }
-    setForm({ ...EMPTY_FORM, proxies: [], visitors: [] });
+    setForm({ ...EMPTY_FORM });
   };
 
   const save = async () => {
@@ -162,8 +115,6 @@ export function FrpPage() {
         proxyUrl: form.proxyUrl,
         poolCount: Number(form.poolCount) || 0,
         logLevel: form.logLevel,
-        proxies: form.proxies,
-        visitors: form.visitors,
       };
       if (form.id) await api.patch(`frp/${form.id}`, payload);
       else await api.post('frp', payload);
@@ -324,57 +275,11 @@ export function FrpPage() {
 
                 {isOpen ? (
                   <div className="space-y-3 border-t border-line/8 pt-2.5">
-                    <div>
-                      <div className="mb-1.5 flex items-center gap-2 text-[11px] font-medium text-muted">
-                        <Activity className="h-3 w-3" />
-                        {t('frp.proxies')}（{instance.proxies.length}）
-                      </div>
-                      {instance.proxies.length ? (
-                        <div className="space-y-1.5">
-                          {instance.proxies.map((proxy) => (
-                            <div key={proxy.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-line/8 bg-surface2/50 px-2.5 py-1.5 text-[11px]">
-                              <StatusDot
-                                tone={proxy.status?.status === 'running' ? 'success' : proxy.enabled ? 'warning' : 'muted'}
-                                pulse={proxy.status?.status === 'running'}
-                              />
-                              <span className="font-medium text-ink/90">{proxy.name}</span>
-                              <Badge tone="neutral">{proxy.type.toUpperCase()}</Badge>
-                              <span className="mono text-muted">
-                                {proxy.localIP}:{proxy.localPort} → {proxy.type === 'tcp' || proxy.type === 'udp' ? `:${proxy.remotePort}` : (proxy.customDomains.join(', ') || proxy.subdomain || '—')}
-                              </span>
-                              {proxy.status?.status ? (
-                                <span className={`ml-auto ${proxy.status.status === 'running' ? 'text-success' : 'text-warning'}`}>
-                                  {proxy.status.status === 'running' ? t('frp.statusRunning') : proxy.status.status === 'waiting' ? t('frp.statusWaiting') : proxy.status.status}
-                                </span>
-                              ) : null}
-                              {proxy.status?.err ? <span className="w-full break-all text-danger/80">{proxy.status.err}</span> : null}
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <p className="text-[11px] text-muted/70">{t('common.none')}</p>
-                      )}
-                    </div>
-                    <div>
-                      <div className="mb-1.5 flex items-center gap-2 text-[11px] font-medium text-muted">
-                        <Users className="h-3 w-3" />
-                        {t('frp.visitors')}（{instance.visitors.length}）
-                      </div>
-                      {instance.visitors.length ? (
-                        <div className="space-y-1.5">
-                          {instance.visitors.map((visitor) => (
-                            <div key={visitor.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-line/8 bg-surface2/50 px-2.5 py-1.5 text-[11px]">
-                              <span className="font-medium text-ink/90">{visitor.name}</span>
-                              <Badge tone="neutral">{visitor.type.toUpperCase()}</Badge>
-                              <span className="mono text-muted">{visitor.bindAddr}:{visitor.bindPort} ← {visitor.serverName}</span>
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <p className="text-[11px] text-muted/70">{t('common.none')}</p>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted">
+                    <FrpProxyGroup
+                      instance={instance}
+                      onChanged={(next) => setInstances((prev) => prev.map((item) => (item.id === next.id ? next : item)))}
+                    />
+                    <div className="flex flex-wrap items-center gap-3 border-t border-line/8 pt-2.5 text-[11px] text-muted">
                       <span>{t('frp.autoStart')}：{instance.autoStart ? t('common.yes') : t('common.no')}</span>
                       <span>{formatDateTime(instance.startedAt)}</span>
                       <Button variant="ghost" size="sm" onClick={() => { void showLogs(instance); }}>{t('frp.logs')}</Button>
@@ -424,124 +329,6 @@ export function FrpPage() {
               </div>
             </FormSection>
 
-            <FormSection
-              title={`${t('frp.proxies')}（${form.proxies.length}）`}
-              action={<Button variant="ghost" size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setForm({ ...form, proxies: [...form.proxies, newProxy()] })}>{t('frp.addProxy')}</Button>}
-            >
-              <div className="space-y-2">
-                {form.proxies.map((proxy, index) => (
-                  <div key={proxy.id} className="rounded-lg border border-line/10 bg-surface2/40 p-2.5">
-                    <div className="mb-2 flex items-center gap-2">
-                      <span className="text-[11px] text-muted">#{index + 1}</span>
-                      <Switch
-                        checked={proxy.enabled}
-                        onChange={(value) => {
-                          const next = [...form.proxies];
-                          next[index] = { ...proxy, enabled: value };
-                          setForm({ ...form, proxies: next });
-                        }}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setForm({ ...form, proxies: form.proxies.filter((item) => item.id !== proxy.id) })}
-                        className="ml-auto rounded p-1 text-muted hover:text-danger"
-                        aria-label={t('common.delete')}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      <TextInput label={t('frp.proxyName')} value={proxy.name} onChange={(value) => updateProxy(form, setForm, index, { name: value })} placeholder="nas-web" mono />
-                      <SelectInput
-                        label={t('frp.proxyType')}
-                        value={proxy.type}
-                        options={PROXY_TYPES.map((value) => ({ value, label: value.toUpperCase() }))}
-                        onChange={(value) => updateProxy(form, setForm, index, { type: value as FrpProxyType })}
-                      />
-                      <TextInput label={t('frp.localIp')} value={proxy.localIP} onChange={(value) => updateProxy(form, setForm, index, { localIP: value })} mono />
-                      <TextInput label={t('frp.localPort')} value={String(proxy.localPort || '')} onChange={(value) => updateProxy(form, setForm, index, { localPort: Number(value) || 0 })} type="number" />
-                      {proxy.type === 'tcp' || proxy.type === 'udp' ? (
-                        <TextInput label={t('frp.remotePort')} value={String(proxy.remotePort || '')} onChange={(value) => updateProxy(form, setForm, index, { remotePort: Number(value) || 0 })} type="number" />
-                      ) : null}
-                      {['http', 'https', 'tcpmux'].includes(proxy.type) ? (
-                        <>
-                          <TextInput
-                            label={t('frp.customDomains')}
-                            value={proxy.customDomains.join(', ')}
-                            onChange={(value) => updateProxy(form, setForm, index, { customDomains: value.split(',').map((item) => item.trim()).filter(Boolean) })}
-                            hint={t('frp.customDomainsHint')}
-                            mono
-                          />
-                          <TextInput label={t('frp.subdomain')} value={proxy.subdomain} onChange={(value) => updateProxy(form, setForm, index, { subdomain: value })} mono />
-                          <TextInput label={t('frp.httpUser')} value={proxy.httpUser} onChange={(value) => updateProxy(form, setForm, index, { httpUser: value })} />
-                          <TextInput label={t('frp.httpPassword')} value={proxy.httpPassword} onChange={(value) => updateProxy(form, setForm, index, { httpPassword: value })} type="password" />
-                          <TextInput label={t('frp.hostHeaderRewrite')} value={proxy.hostHeaderRewrite} onChange={(value) => updateProxy(form, setForm, index, { hostHeaderRewrite: value })} mono />
-                        </>
-                      ) : null}
-                      {['stcp', 'xtcp', 'sudp'].includes(proxy.type) ? (
-                        <>
-                          <TextInput label={t('frp.secretKey')} value={proxy.secretKey} onChange={(value) => updateProxy(form, setForm, index, { secretKey: value })} type="password" />
-                          <TextInput
-                            label={t('frp.allowUsers')}
-                            value={proxy.allowUsers.join(', ')}
-                            onChange={(value) => updateProxy(form, setForm, index, { allowUsers: value.split(',').map((item) => item.trim()).filter(Boolean) })}
-                            mono
-                          />
-                        </>
-                      ) : null}
-                    </div>
-                    <div className="mt-2 flex flex-wrap gap-4 text-[11px] text-muted">
-                      <label className="flex items-center gap-1.5">
-                        <Switch checked={proxy.useEncryption} onChange={(value) => updateProxy(form, setForm, index, { useEncryption: value })} />
-                        {t('frp.useEncryption')}
-                      </label>
-                      <label className="flex items-center gap-1.5">
-                        <Switch checked={proxy.useCompression} onChange={(value) => updateProxy(form, setForm, index, { useCompression: value })} />
-                        {t('frp.useCompression')}
-                      </label>
-                    </div>
-                  </div>
-                ))}
-                {!form.proxies.length ? <p className="text-[11px] text-muted/70">{t('common.none')}</p> : null}
-              </div>
-            </FormSection>
-
-            <FormSection
-              title={`${t('frp.visitors')}（${form.visitors.length}）`}
-              action={<Button variant="ghost" size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setForm({ ...form, visitors: [...form.visitors, newVisitor()] })}>{t('frp.addVisitor')}</Button>}
-            >
-              <div className="space-y-2">
-                {form.visitors.map((visitor, index) => (
-                  <div key={visitor.id} className="rounded-lg border border-line/10 bg-surface2/40 p-2.5">
-                    <div className="mb-2 flex items-center gap-2">
-                      <span className="text-[11px] text-muted">#{index + 1}</span>
-                      <button
-                        type="button"
-                        onClick={() => setForm({ ...form, visitors: form.visitors.filter((item) => item.id !== visitor.id) })}
-                        className="ml-auto rounded p-1 text-muted hover:text-danger"
-                        aria-label={t('common.delete')}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      <TextInput label={t('frp.proxyName')} value={visitor.name} onChange={(value) => updateVisitor(form, setForm, index, { name: value })} mono />
-                      <SelectInput
-                        label={t('frp.proxyType')}
-                        value={visitor.type}
-                        options={['stcp', 'xtcp', 'sudp'].map((value) => ({ value, label: value.toUpperCase() }))}
-                        onChange={(value) => updateVisitor(form, setForm, index, { type: value as FrpVisitor['type'] })}
-                      />
-                      <TextInput label={t('frp.serverName')} value={visitor.serverName} onChange={(value) => updateVisitor(form, setForm, index, { serverName: value })} mono />
-                      <TextInput label={t('frp.secretKey')} value={visitor.secretKey} onChange={(value) => updateVisitor(form, setForm, index, { secretKey: value })} type="password" />
-                      <TextInput label={t('frp.bindAddr')} value={visitor.bindAddr} onChange={(value) => updateVisitor(form, setForm, index, { bindAddr: value })} mono />
-                      <TextInput label={t('frp.bindPort')} value={String(visitor.bindPort || '')} onChange={(value) => updateVisitor(form, setForm, index, { bindPort: Number(value) || 0 })} type="number" />
-                    </div>
-                  </div>
-                ))}
-                {!form.visitors.length ? <p className="text-[11px] text-muted/70">{t('common.none')}</p> : null}
-              </div>
-            </FormSection>
           </div>
         ) : null}
       </Modal>
@@ -569,26 +356,4 @@ export function FrpPage() {
       />
     </div>
   );
-}
-
-function updateProxy(
-  form: FormState,
-  setForm: (next: FormState) => void,
-  index: number,
-  patch: Partial<FrpProxy>,
-) {
-  const next = [...form.proxies];
-  next[index] = { ...next[index], ...patch };
-  setForm({ ...form, proxies: next });
-}
-
-function updateVisitor(
-  form: FormState,
-  setForm: (next: FormState) => void,
-  index: number,
-  patch: Partial<FrpVisitor>,
-) {
-  const next = [...form.visitors];
-  next[index] = { ...next[index], ...patch };
-  setForm({ ...form, visitors: next });
 }
