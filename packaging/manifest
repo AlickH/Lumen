@@ -1,5 +1,5 @@
 appname=lumen
-version=1.0.3
+version=1.0.4
 display_name=Lumen
 desc=飞牛 fnOS 原生动态域名、Web 反向代理、SSL/TLS 证书与 FRP 内网穿透工具。支持 Cloudflare / 阿里云 / 腾讯云 DNSPod / dynv6 / 自定义回调 DDNS，Let's Encrypt 与 ZeroSSL 自动签发续签，按域名和路径的 HTTPS 反向代理，以及 frpc 托管。
 platform=@PLATFORM@
@@ -14,4 +14,4 @@ os_min_version=1.1.3100
 ctl_stop=true
 checkport=false
 disable_authorization_path=true
-changelog=1.0.3：新增证书续签检查接口与概览页快捷入口；补充自动续签的端到端测试。
+changelog=1.0.4：新增界面语言切换（跟随系统 / 简体中文 / English）；侧边栏去掉与标题栏重复的 Logo，主题切换补上浅色模式，设置页新增外观区块。

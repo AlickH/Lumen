@@ -62,7 +62,8 @@ const zh = {
     localMode: '本地模式',
     toggleTheme: '切换主题',
   },
-  theme: { auto: '跟随系统', dark: '深色', light: '浅色' },
+  theme: { auto: '跟随系统', dark: '深色', light: '浅色', label: '外观' },
+  locale: { auto: '跟随系统', zh: '简体中文', en: 'English' },
   core: {
     running: '运行中',
     stopped: '已停止',
@@ -307,6 +308,10 @@ const zh = {
   },
   settings: {
     title: '设置',
+    appearanceSection: '外观',
+    language: '界面语言',
+    themeMode: '主题',
+    localeAutoHint: '跟随浏览器语言',
     subtitle: '公网 IP 检测、ACME 账户与子服务开关',
     saved: '设置已保存',
     ipSection: '公网 IP 检测',

@@ -62,7 +62,8 @@ const en: Record<string, unknown> = {
     localMode: 'Local mode',
     toggleTheme: 'Toggle theme',
   },
-  theme: { auto: 'System', dark: 'Dark', light: 'Light' },
+  theme: { auto: 'System', dark: 'Dark', light: 'Light', label: 'Appearance' },
+  locale: { auto: 'System', zh: '简体中文', en: 'English' },
   core: {
     running: 'Running',
     stopped: 'Stopped',
@@ -307,6 +308,10 @@ const en: Record<string, unknown> = {
   },
   settings: {
     title: 'Settings',
+    appearanceSection: 'Appearance',
+    language: 'Language',
+    themeMode: 'Theme',
+    localeAutoHint: 'Follow the browser language',
     subtitle: 'Public IP detection, ACME account and sub-service switches',
     saved: 'Settings saved',
     ipSection: 'Public IP detection',
