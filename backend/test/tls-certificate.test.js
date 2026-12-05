@@ -66,9 +66,11 @@ test('TLS web rule serves HTTPS with the selected certificate', async () => {
     listenHost: '127.0.0.1',
     tls: true,
     certificateId: certificate.id,
-    ruleType: 'proxy',
-    domain: 'secure.test',
-    target: `http://127.0.0.1:${backend.address().port}`,
+    subrules: [{
+      name: 'secure',
+      domains: ['secure.test'],
+      target: `http://127.0.0.1:${backend.address().port}`,
+    }],
   });
 
   try {
@@ -178,4 +180,58 @@ test('certificates in use by a web rule cannot be deleted', async () => {
   } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test('zip extraction reads entries through the central directory', () => {
+  const { extractCertificate, readZipEntries } = require('../src/importer/zip');
+  const buildZip = (files) => {
+    const chunks = [];
+    const central = [];
+    let offset = 0;
+    for (const [name, content] of files) {
+      const data = Buffer.from(content);
+      const nameBuf = Buffer.from(name);
+      const local = Buffer.alloc(30);
+      local.writeUInt32LE(0x04034b50, 0);
+      local.writeUInt32LE(data.length, 18);
+      local.writeUInt16LE(nameBuf.length, 26);
+      chunks.push(local, nameBuf, data);
+      const cd = Buffer.alloc(46);
+      cd.writeUInt32LE(0x02014b50, 0);
+      cd.writeUInt32LE(data.length, 20);
+      cd.writeUInt16LE(nameBuf.length, 28);
+      cd.writeUInt32LE(offset, 42);
+      central.push(cd, nameBuf);
+      offset += local.length + nameBuf.length + data.length;
+    }
+    const centralBuf = Buffer.concat(central);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(files.length, 8);
+    eocd.writeUInt16LE(files.length, 10);
+    eocd.writeUInt32LE(centralBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...chunks, centralBuf, eocd]);
+  };
+
+  const pemCert = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n';
+  const pemKey = '-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----\n';
+  const zip = buildZip([
+    ['a.crt', pemCert],
+    ['a.key', pemKey],
+    ['a_issuerCertificate.crt', '-----BEGIN CERTIFICATE-----\nISSUER\n-----END CERTIFICATE-----\n'],
+  ]);
+
+  const entries = readZipEntries(zip);
+  assert.equal(entries.size, 3);
+  assert.ok(entries.has('a_issuerCertificate.crt'));
+
+  const extracted = extractCertificate(zip.toString('base64'));
+  assert.ok(extracted);
+  assert.match(extracted.certificatePem, /BEGIN CERTIFICATE/);
+  assert.doesNotMatch(extracted.certificatePem, /ISSUER/, 'issuer cert must not be the picked leaf');
+  assert.match(extracted.keyPem, /BEGIN PRIVATE KEY/);
+
+  assert.equal(extractCertificate(''), null);
+  assert.equal(extractCertificate(Buffer.from('not a zip').toString('base64')), null);
 });

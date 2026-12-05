@@ -81,18 +81,14 @@ export interface Certificate {
 
 export type RuleType = 'proxy' | 'redirect' | 'static';
 
-export interface WebRule {
+export interface WebSubrule {
   id: string;
   name: string;
   enabled: boolean;
-  listenHost: string;
-  port: number;
-  tls: boolean;
-  certificateId: string;
-  ruleType: RuleType;
-  domain: string;
+  domains: string[];
   pathPrefix: string;
   target: string;
+  ruleType: RuleType;
   rewrite: boolean;
   preserveHost: boolean;
   ignoreTlsVerify: boolean;
@@ -103,10 +99,25 @@ export interface WebRule {
   websocket: boolean;
   statusCode: number;
   connectTimeoutMs: number;
+  requests?: number;
+  lastRequestAt?: number;
+  status?: string;
+}
+
+export interface WebRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  listenHost: string;
+  port: number;
+  tls: boolean;
+  certificateId: string;
+  defaultSubrule: WebSubrule | null;
+  subrules: WebSubrule[];
   active: boolean;
   listenError: string;
   requests: number;
-  lastRequestAt: number;
+  createdAt: number;
 }
 
 export type FrpProxyType = 'tcp' | 'udp' | 'http' | 'https' | 'tcpmux' | 'stcp' | 'xtcp' | 'sudp';

@@ -48,7 +48,9 @@
 
 ### Web 服务（反向代理）
 
-- 每个监听端口一个 `http` / `https` 服务器，按 `域名 + 路径前缀` 匹配子规则，长前缀与具体域名优先。
+- 两级结构：一条**监听规则** = 一个端口 + 一张证书；下面挂任意多条**子规则**（域名/路径 → 后端）。
+  这与 Lucky 的「Web 服务规则 + 子规则」一一对应，便于整站迁移。
+- 每个监听端口一个 `http` / `https` 服务器，命中时按「域名具体程度 + 路径长度」打分择优，可用兜底子规则接住未匹配请求。
 - HTTPS 使用 SNI 选择证书：同一端口可为不同域名挂不同证书。
 - 规则类型：反向代理、重定向、静态文件服务。
 - 反向代理：可去掉路径前缀、保留原始 Host、忽略后端自签证书、追加 `X-Forwarded-*` / `X-Real-IP`、跨域、上游超时。
@@ -69,6 +71,14 @@
 - 实例可启动、停止、重启、热重载；随应用自启动。
 - 代理实时状态来自 frpc 管理接口（`running` / `waiting` / 错误信息），不是配置文件推断出来的。
 - 可查看实际下发的 frpc TOML 配置与实例日志。
+
+### 从 Lucky 迁移
+
+- 在「设置 → 从 Lucky 迁移」填入 Lucky 地址与账号，先「预检」看清单，再「开始迁移」。
+- 迁移范围：动态域名任务、SSL 证书（含证书与私钥本体）、Web 监听规则及其全部子规则、FRP 服务器连接。
+- 凭据一并迁移（Lucky 3.x 的 `credential-sources` 是明文），DNS 服务商密钥无需重填。
+- 证书直接取 Lucky 的下载包解出 PEM，不重新签发，到期时间原样保留。
+- 迁移只读 Lucky，不改动它；确认新配置可用后再停用旧应用。
 
 ### 通用
 
@@ -216,7 +226,9 @@ node --test backend/test/frp-integration.test.js
 | POST | `/certificates/:id/refresh` | 重新读取路径证书 |
 | GET | `/certificates/:id/download?type=crt\|key` | 下载证书或私钥 |
 | GET/POST | `/web` | Web 规则列表 / 新增 |
-| PATCH/DELETE | `/web/:id` | 修改 / 删除（修改会重建监听） |
+| PATCH/DELETE | `/web/:id` | 修改 / 删除监听规则 |
+| POST | `/web/:id/subrules` | 添加子规则 |
+| PATCH/DELETE | `/web/:id/subrules/:subId` | 修改 / 删除子规则 |
 | GET/POST | `/frp` | FRP 实例列表（含 frpc 版本）/ 新增 |
 | PATCH/DELETE | `/frp/:id` | 修改 / 删除服务器配置 |
 | POST | `/frp/:id/proxies` | 在服务器下添加服务 |
@@ -225,6 +237,7 @@ node --test backend/test/frp-integration.test.js
 | PATCH/DELETE | `/frp/:id/visitors/:visitorId` | 修改 / 删除访问者 |
 | POST | `/frp/:id/start` `stop` `restart` `reload` | 实例控制 |
 | GET | `/frp/:id/config` `/frp/:id/logs` | 实际配置 / 实例日志 |
+| POST | `/import/lucky` | 从 Lucky 预检或执行迁移（`dryRun`） |
 | GET | `/backup` | 导出备份 |
 | POST | `/restore` | 导入备份 |
 | GET | `/logs` | 增量日志 |

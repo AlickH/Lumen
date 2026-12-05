@@ -7,22 +7,22 @@ const { JsonCollection } = require('../store');
 const { cleanText, randomId } = require('../util');
 const { domainMatches } = require('../certificates/manager');
 
-const RULE_TYPES = ['proxy', 'redirect', 'static'];
+const SUBRULE_TYPES = ['proxy', 'redirect', 'static'];
 
-function normalizeRule(input) {
-  const ruleType = RULE_TYPES.includes(input.ruleType) ? input.ruleType : 'proxy';
+// 子规则：一条「哪个域名/路径 → 转发到哪」的转发规则，归属于某个监听规则。
+function normalizeSubrule(input) {
   return {
-    id: cleanText(input.id, 40) || randomId('web_'),
+    id: cleanText(input.id, 40) || randomId('sub_'),
     name: cleanText(input.name, 60),
     enabled: input.enabled !== false,
-    listenHost: cleanText(input.listenHost, 60) || '0.0.0.0',
-    port: Number(input.port) || 0,
-    tls: Boolean(input.tls),
-    certificateId: cleanText(input.certificateId, 40),
-    ruleType,
-    domain: cleanText(input.domain, 253).toLowerCase(),
+    domains: Array.isArray(input.domains)
+      ? input.domains.map((item) => cleanText(item, 253).toLowerCase()).filter(Boolean)
+      : cleanText(input.domain, 253).toLowerCase()
+        ? [cleanText(input.domain, 253).toLowerCase()]
+        : [],
     pathPrefix: cleanText(input.pathPrefix, 200) || '/',
     target: cleanText(input.target, 400),
+    ruleType: SUBRULE_TYPES.includes(input.ruleType) ? input.ruleType : 'proxy',
     rewrite: input.rewrite !== false,
     preserveHost: Boolean(input.preserveHost),
     ignoreTlsVerify: input.ignoreTlsVerify !== false,
@@ -33,6 +33,23 @@ function normalizeRule(input) {
     websocket: input.websocket !== false,
     statusCode: [301, 302, 307, 308].includes(Number(input.statusCode)) ? Number(input.statusCode) : 302,
     connectTimeoutMs: Math.min(120000, Math.max(1000, Number(input.connectTimeoutMs) || 15000)),
+  };
+}
+
+// 监听规则：一个端口 + 一个证书 + 若干子规则。
+function normalizeListener(input) {
+  const subrules = Array.isArray(input.subrules) ? input.subrules.map(normalizeSubrule) : [];
+  return {
+    id: cleanText(input.id, 40) || randomId('web_'),
+    name: cleanText(input.name, 60),
+    enabled: input.enabled !== false,
+    listenHost: cleanText(input.listenHost, 60) || '0.0.0.0',
+    port: Number(input.port) || 0,
+    tls: Boolean(input.tls),
+    certificateId: cleanText(input.certificateId, 40),
+    // 没有子规则命中时使用的兜底转发（Lucky 的「默认子规则」）。
+    defaultSubrule: input.defaultSubrule ? normalizeSubrule(input.defaultSubrule) : null,
+    subrules,
     createdAt: Number(input.createdAt) || Date.now(),
   };
 }
@@ -121,7 +138,7 @@ class WebProxyManager {
     this.logger = logger;
     this.settings = settings;
     this.certificates = certificates;
-    this.store = new JsonCollection({ file: `${dataDir}/web-rules.json`, normalize: normalizeRule });
+    this.store = new JsonCollection({ file: `${dataDir}/web-rules.json`, normalize: normalizeListener });
     this.listeners = new Map();
     this.counters = new Map();
     this.agents = this.createAgents();
@@ -142,112 +159,142 @@ class WebProxyManager {
     return this.counters.get(id);
   }
 
-  publicRule(rule) {
+  publicListener(rule) {
     const entry = this.listeners.get(this.listenKey(rule));
-    const counter = this.countersFor(rule.id);
     return {
       ...rule,
-      active: Boolean(rule.enabled && entry && entry.rules.has(rule.id)),
+      subrules: rule.subrules.map((sub) => {
+        const counter = this.countersFor(sub.id);
+        return {
+          ...sub,
+          requests: counter.requests,
+          lastRequestAt: counter.lastRequestAt,
+          status: entry?.subErrors?.get(sub.id) || '',
+        };
+      }),
+      active: Boolean(rule.enabled && entry && entry.listener?.id === rule.id),
       listenError: entry?.errors?.get(rule.id) || '',
-      requests: counter.requests,
-      lastRequestAt: counter.lastRequestAt,
+      requests: rule.subrules.reduce((sum, sub) => sum + (this.countersFor(sub.id).requests || 0), 0),
     };
   }
 
   list() {
-    return this.store.list().map((rule) => this.publicRule(rule));
+    return this.store.list().map((rule) => this.publicListener(rule));
   }
 
   get(id) {
     return this.store.get(id);
   }
 
+  validate(input) {
+    const rule = normalizeListener(input);
+    if (!rule.name) rule.name = `规则 ${rule.port}`;
+    if (!rule.port || rule.port < 1 || rule.port > 65535) {
+      throw Object.assign(new Error('监听端口必须是 1-65535'), { status: 400 });
+    }
+    if (rule.tls && !rule.certificateId) {
+      throw Object.assign(new Error('启用 TLS 的规则必须选择证书'), { status: 400 });
+    }
+    const seen = new Set();
+    for (const sub of rule.subrules) {
+      this.validateSubrule(sub);
+      if (seen.has(sub.id)) {
+        throw Object.assign(new Error(`子规则重复：${sub.name || sub.id}`), { status: 400 });
+      }
+      seen.add(sub.id);
+    }
+    if (rule.defaultSubrule) this.validateSubrule(rule.defaultSubrule);
+    return rule;
+  }
+
+  validateSubrule(sub) {
+    if (!sub.name) sub.name = sub.domains[0] || sub.pathPrefix || '子规则';
+    if (sub.ruleType === 'proxy') {
+      if (!sub.target) throw Object.assign(new Error(`子规则「${sub.name}」需要填写后端地址`), { status: 400 });
+      let parsed;
+      try {
+        parsed = new URL(sub.target);
+      } catch {
+        throw Object.assign(new Error(`子规则「${sub.name}」的后端地址必须是完整的 http:// 或 https:// 地址`), { status: 400 });
+      }
+      if (!['http:', 'https:'].includes(parsed.protocol)) {
+        throw Object.assign(new Error('后端地址只支持 http 与 https'), { status: 400 });
+      }
+      sub.target = parsed.toString();
+    }
+    if (sub.ruleType === 'redirect' && !sub.target) {
+      throw Object.assign(new Error(`子规则「${sub.name}」需要填写目标地址`), { status: 400 });
+    }
+    if (sub.ruleType === 'static' && (!sub.target || !path.isAbsolute(sub.target))) {
+      throw Object.assign(new Error(`子规则「${sub.name}」的静态目录必须是绝对路径`), { status: 400 });
+    }
+  }
+
   async create(payload) {
     const rule = this.validate({ ...payload, id: '' });
     const created = await this.store.add(rule);
     if (this.settings.get().webEnabled) await this.applyRule(created);
-    return this.publicRule(this.store.get(created.id));
+    return this.publicListener(this.store.get(created.id));
   }
 
   async update(id, payload) {
     const current = this.store.get(id);
     if (!current) return null;
     const merged = this.validate({ ...current, ...payload, id });
-    await this.detachRule(current);
+    const portChanged = current.port !== merged.port
+      || current.listenHost !== merged.listenHost
+      || current.tls !== merged.tls;
+    if (portChanged) await this.detachRule(current);
     const updated = await this.store.update(id, merged);
     if (updated && this.settings.get().webEnabled) await this.applyRule(updated);
-    return this.publicRule(this.store.get(id));
+    return this.publicListener(this.store.get(id));
   }
 
   async remove(id) {
     const record = this.store.get(id);
     if (!record) return false;
     await this.detachRule(record);
-    this.counters.delete(id);
+    for (const sub of record.subrules) this.counters.delete(sub.id);
     return this.store.remove(id);
   }
 
-  validate(input) {
-    const rule = normalizeRule(input);
-    if (!rule.name) rule.name = rule.domain || `规则 ${rule.port}`;
-    if (!rule.port || rule.port < 1 || rule.port > 65535) {
-      const error = new Error('监听端口必须是 1-65535');
-      error.status = 400;
-      throw error;
-    }
-    if (!rule.pathPrefix.startsWith('/')) rule.pathPrefix = `/${rule.pathPrefix}`;
-    if (rule.ruleType === 'proxy') {
-      if (!rule.target) {
-        const error = new Error('反向代理需要填写后端地址');
-        error.status = 400;
-        throw error;
-      }
-      let parsed;
-      try {
-        parsed = new URL(rule.target);
-      } catch {
-        const error = new Error('后端地址必须是完整的 http:// 或 https:// 地址');
-        error.status = 400;
-        throw error;
-      }
-      if (!['http:', 'https:'].includes(parsed.protocol)) {
-        const error = new Error('后端地址只支持 http 与 https');
-        error.status = 400;
-        throw error;
-      }
-      rule.target = parsed.toString();
-    }
-    if (rule.ruleType === 'redirect' && !rule.target) {
-      const error = new Error('重定向需要填写目标地址');
-      error.status = 400;
-      throw error;
-    }
-    if (rule.ruleType === 'static') {
-      if (!rule.target || !path.isAbsolute(rule.target)) {
-        const error = new Error('静态站点需要填写绝对路径');
-        error.status = 400;
-        throw error;
-      }
-      if (!fs.existsSync(rule.target)) {
-        const error = new Error(`静态目录不存在：${rule.target}`);
-        error.status = 400;
-        throw error;
-      }
-    }
-    if (rule.tls && !rule.certificateId) {
-      const error = new Error('启用 TLS 的规则必须选择证书');
-      error.status = 400;
-      throw error;
-    }
-    return rule;
+  async addSubrule(id, payload) {
+    const rule = this.store.get(id);
+    if (!rule) throw Object.assign(new Error('Web 服务规则不存在'), { status: 404 });
+    const sub = normalizeSubrule(payload);
+    this.validateSubrule(sub);
+    const updated = await this.store.update(id, { subrules: [...rule.subrules, sub] });
+    return this.afterSubruleChange(updated);
   }
 
-  async reloadCertificates() {
-    for (const entry of this.listeners.values()) {
-      if (entry.server && entry.rules.size && Array.from(entry.rules.values()).some((rule) => rule.tls)) {
-        await this.refreshContext(entry);
-      }
+  async updateSubrule(id, subId, payload) {
+    const rule = this.store.get(id);
+    if (!rule) throw Object.assign(new Error('Web 服务规则不存在'), { status: 404 });
+    const index = rule.subrules.findIndex((item) => item.id === subId);
+    if (index === -1) throw Object.assign(new Error('子规则不存在'), { status: 404 });
+    const merged = normalizeSubrule({ ...rule.subrules[index], ...payload, id: subId });
+    this.validateSubrule(merged);
+    const subrules = [...rule.subrules];
+    subrules[index] = merged;
+    const updated = await this.store.update(id, { subrules });
+    return this.afterSubruleChange(updated);
+  }
+
+  async removeSubrule(id, subId) {
+    const rule = this.store.get(id);
+    if (!rule) throw Object.assign(new Error('Web 服务规则不存在'), { status: 404 });
+    const subrules = rule.subrules.filter((item) => item.id !== subId);
+    if (subrules.length === rule.subrules.length) {
+      throw Object.assign(new Error('子规则不存在'), { status: 404 });
     }
+    this.counters.delete(subId);
+    const updated = await this.store.update(id, { subrules });
+    return this.afterSubruleChange(updated);
+  }
+
+  async afterSubruleChange(rule) {
+    if (this.settings.get().webEnabled) await this.applyRule(rule);
+    return this.publicListener(this.store.get(rule.id));
   }
 
   createAgents() {
@@ -276,39 +323,47 @@ class WebProxyManager {
     this.stats.listeners = 0;
   }
 
+  async reloadCertificates() {
+    for (const entry of this.listeners.values()) {
+      if (entry.server && entry.listener?.tls) await this.refreshContext(entry);
+    }
+  }
+
   async applyRule(rule) {
     if (!rule.enabled) {
       await this.detachRule(rule);
       return;
     }
     const key = this.listenKey(rule);
-    let entry = this.listeners.get(key);
+    const entry = this.listeners.get(key);
     if (entry) {
-      entry.rules.set(rule.id, rule);
+      entry.listener = rule;
       if (rule.tls) await this.refreshContext(entry);
       return;
     }
-    entry = { server: null, rules: new Map([[rule.id, rule]]), errors: new Map(), context: null };
-    this.listeners.set(key, entry);
-    await this.startListener(rule, entry);
+    const created = {
+      server: null,
+      listener: rule,
+      errors: new Map(),
+      subErrors: new Map(),
+      context: null,
+    };
+    this.listeners.set(key, created);
+    await this.startListener(rule, created);
   }
 
   async detachRule(rule) {
     const key = this.listenKey(rule);
     const entry = this.listeners.get(key);
     if (!entry) return;
-    entry.rules.delete(rule.id);
-    entry.errors.delete(rule.id);
-    if (entry.rules.size === 0) {
-      this.listeners.delete(key);
-      await closeServer(entry.server);
-      this.stats.listeners = this.listeners.size;
-    }
+    this.listeners.delete(key);
+    await closeServer(entry.server);
+    this.stats.listeners = this.listeners.size;
   }
 
   async refreshContext(entry) {
-    const rule = Array.from(entry.rules.values()).find((item) => item.enabled && item.certificateId);
-    if (!rule) return;
+    const rule = entry.listener;
+    if (!rule?.certificateId) return;
     const pem = await this.certificates.readPemById(rule.certificateId);
     if (!pem) {
       entry.errors.set(rule.id, '证书不可用，HTTPS 监听已跳过');
@@ -356,13 +411,13 @@ class WebProxyManager {
         server.off('listening', onListening);
         this.listeners.delete(this.listenKey(rule));
         entry.errors.set(rule.id, `端口 ${rule.port} 监听失败：${error.message}`);
-        this.logger.error('web', `Web 规则 ${rule.name} 监听 ${rule.listenHost}:${rule.port} 失败：${error.message}`);
+        this.logger.error('web', `规则 ${rule.name} 监听 ${rule.listenHost}:${rule.port} 失败：${error.message}`);
         resolve();
       };
       const onListening = () => {
         server.off('error', onError);
         this.stats.listeners = this.listeners.size;
-        this.logger.info('web', `Web 规则 ${rule.name} 已监听 ${rule.port}${isTls ? '（TLS）' : ''}`);
+        this.logger.info('web', `规则 ${rule.name} 已监听 ${rule.port}${isTls ? '（TLS）' : ''}，子规则 ${rule.subrules.length} 条`);
         resolve();
       };
       server.once('error', onError);
@@ -372,39 +427,35 @@ class WebProxyManager {
   }
 
   async sniCallback(entry, servername, callback) {
-    const host = String(servername || '').toLowerCase();
-    const rule = Array.from(entry.rules.values()).find(
-      (item) => item.enabled && item.domain && domainMatches(item.domain, host),
-    );
-    if (rule) {
-      const pem = await this.certificates.readPemById(rule.certificateId);
-      if (pem) {
-        try {
-          return callback(null, tls.createSecureContext({ cert: pem.certificatePem, key: pem.keyPem }));
-        } catch (error) {
-          this.logger.error('web', `SNI 证书加载失败：${error.message}`);
-        }
-      }
-    }
     if (entry.context) return callback(null, entry.context);
     return callback(new Error(`没有可用于 ${servername || '默认'} 的证书`));
   }
 
-  matchRule(entry, req) {
+  // 在监听规则的所有子规则里按域名 + 路径挑一条，命中不了再用兜底子规则。
+  matchSubrule(entry, req) {
     const host = String(req.headers.host || '').toLowerCase().replace(/:\d+$/, '');
     const pathname = new URL(req.url, 'http://placeholder').pathname;
-    const rules = Array.from(entry.rules.values()).filter((rule) => rule.enabled);
-    const byHost = rules.filter((rule) => (rule.domain ? domainMatches(rule.domain, host) : false));
-    const byPath = rules.filter((rule) => (rule.pathPrefix === '/' ? false : pathname.startsWith(rule.pathPrefix)));
-    const candidates = [...byHost, ...byPath.filter((rule) => !byHost.includes(rule))];
-    if (candidates.length) {
-      candidates.sort(
-        (a, b) =>
-          (b.domain?.length || 0) - (a.domain?.length || 0) || (b.pathPrefix?.length || 0) - (a.pathPrefix?.length || 0),
-      );
-      return candidates[0];
+    const listener = entry.listener;
+    if (!listener) return null;
+    const subs = listener.subrules.filter((sub) => sub.enabled);
+
+    const scored = [];
+    for (const sub of subs) {
+      const domainHit = sub.domains.length ? sub.domains.some((item) => domainMatches(item, host)) : false;
+      const pathHit = sub.pathPrefix !== '/' && pathname.startsWith(sub.pathPrefix);
+      if (!domainHit && !pathHit) continue;
+      // 域名越具体、路径越长优先级越高；纯路径规则次之。
+      const domainWeight = domainHit ? Math.max(...sub.domains.map((item) => item.replace(/^\*\./, '').length)) : 0;
+      scored.push({ sub, domainHit, weight: domainWeight * 1000 + sub.pathPrefix.length });
     }
-    return rules.find((rule) => !rule.domain) || null;
+    if (scored.length) {
+      scored.sort((a, b) => b.weight - a.weight);
+      return scored[0].sub;
+    }
+    if (listener.defaultSubrule && listener.defaultSubrule.enabled && listener.defaultSubrule.target) {
+      return listener.defaultSubrule;
+    }
+    return null;
   }
 
   clientIp(req) {
@@ -413,19 +464,19 @@ class WebProxyManager {
   }
 
   handleRequest(entry, req, res) {
-    const rule = this.matchRule(entry, req);
-    if (!rule) {
+    const sub = this.matchSubrule(entry, req);
+    if (!sub) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Lumen: 没有匹配的 Web 服务规则');
+      res.end('Lumen: 没有匹配的子规则');
       return;
     }
-    const counter = this.countersFor(rule.id);
+    const counter = this.countersFor(sub.id);
     counter.requests += 1;
     counter.lastRequestAt = Date.now();
     this.stats.requests += 1;
 
-    if (rule.cors) corsHeaders(res);
-    if (rule.basicAuth && !basicAuthOk(parseBasicAuth(rule.basicAuth), req.headers.authorization)) {
+    if (sub.cors) corsHeaders(res);
+    if (sub.basicAuth && !basicAuthOk(parseBasicAuth(sub.basicAuth), req.headers.authorization)) {
       res.writeHead(401, {
         'WWW-Authenticate': 'Basic realm="Lumen"',
         'Content-Type': 'text/plain; charset=utf-8',
@@ -433,21 +484,21 @@ class WebProxyManager {
       res.end('需要认证');
       return;
     }
-    if (req.method === 'OPTIONS' && rule.cors) {
+    if (req.method === 'OPTIONS' && sub.cors) {
       res.writeHead(204);
       res.end();
       return;
     }
 
-    if (rule.ruleType === 'redirect') {
-      this.handleRedirect(rule, req, res);
+    if (sub.ruleType === 'redirect') {
+      this.handleRedirect(sub, req, res);
       return;
     }
-    if (rule.ruleType === 'static') {
-      this.handleStatic(rule, req, res);
+    if (sub.ruleType === 'static') {
+      this.handleStatic(sub, req, res);
       return;
     }
-    this.handleProxy(rule, req, res);
+    this.handleProxy(sub, req, res);
   }
 
   handleRedirect(rule, req, res) {
@@ -552,7 +603,7 @@ class WebProxyManager {
   }
 
   handleUpgrade(entry, req, socket, head) {
-    const rule = this.matchRule(entry, req);
+    const rule = this.matchSubrule(entry, req);
     if (!rule || rule.ruleType !== 'proxy' || !rule.websocket) {
       socket.destroy();
       return;
@@ -634,4 +685,4 @@ function guessMime(filePath) {
   return types[ext] || 'application/octet-stream';
 }
 
-module.exports = { WebProxyManager, normalizeRule, parseBasicAuth, buildTargetUrl };
+module.exports = { WebProxyManager, normalizeListener, normalizeSubrule, parseBasicAuth, buildTargetUrl };

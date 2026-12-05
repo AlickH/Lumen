@@ -9,6 +9,8 @@ const { FrpManager } = require('./frp/manager');
 const { listProviders } = require('./ddns/providers');
 const { detectPublicIp } = require('./ddns/ip-source');
 const { AppError } = require('./errors');
+const { fetchFromLucky, buildPlan, summarize } = require('./importer/lucky');
+const { extractCertificate } = require('./importer/zip');
 
 class LumenService {
   constructor({ env, logger }) {
@@ -164,6 +166,77 @@ class LumenService {
     this.ddns.scheduleNext();
     this.certificates.schedule();
     return this.getStatus();
+  }
+
+  // 从 Lucky 读取 → 生成迁移计划（dryRun 只回报计划，不落库）。
+  async importFromLucky({ baseUrl, username, password, dryRun = false }) {
+    const dump = await fetchFromLucky({ baseUrl, username, password });
+    const plan = buildPlan(dump);
+    const summary = summarize(plan);
+    if (dryRun) return { dryRun: true, summary, plan };
+
+    return this.applyLuckyPlan(plan);
+  }
+
+  async applyLuckyPlan(plan) {
+    const applied = { ddns: 0, certificates: 0, web: 0, subrules: 0, frp: 0 };
+    const errors = [];
+
+    for (const item of plan.ddns) {
+      if (item.action !== 'migrate') continue;
+      try { await this.ddns.create(item.payload); applied.ddns += 1; }
+      catch (error) { errors.push(`${item.source}：${error.message}`); }
+    }
+    // 证书先落库，Web 规则才能引用它。有证书包时直接导入 PEM，避免重新签发。
+    for (const item of plan.certificates) {
+      try {
+        const pem = extractCertificate(item.zipBase64);
+        if (pem) {
+          await this.certificates.create({
+            ...item.payload,
+            source: 'upload',
+            certificatePem: pem.certificatePem,
+            keyPem: pem.keyPem,
+          });
+        } else {
+          await this.certificates.create(item.payload);
+        }
+        applied.certificates += 1;
+      } catch (error) { errors.push(`${item.source}：${error.message}`); }
+    }
+    // TLS 规则必须绑定一张可用证书：按子规则域名去匹配刚导入的证书。
+    const usable = this.certificates.list().filter((item) => item.hasCertificate && item.hasKey);
+    const pickCertificate = (rule) => {
+      if (!rule.tls) return '';
+      const hosts = rule.subrules.flatMap((sub) => sub.domains);
+      const matched = usable.find((cert) =>
+        hosts.some((host) => cert.domains.some((domain) => {
+          const bare = domain.replace(/^\*\./, '');
+          return host === bare || host.endsWith(`.${bare}`);
+        })),
+      );
+      return (matched || usable[0])?.id || '';
+    };
+
+    for (const item of plan.web) {
+      try {
+        const certificateId = pickCertificate(item.payload);
+        if (item.payload.tls && !certificateId) {
+          errors.push(`${item.source}：没有可用证书，已跳过 TLS 规则`);
+          continue;
+        }
+        await this.proxy.create({ ...item.payload, certificateId });
+        applied.web += 1;
+        applied.subrules += item.subruleCount || 0;
+      } catch (error) { errors.push(`${item.source}：${error.message}`); }
+    }
+    for (const item of plan.frp) {
+      try { await this.frp.create(item.payload); applied.frp += 1; }
+      catch (error) { errors.push(`${item.source}：${error.message}`); }
+    }
+
+    if (this.settings.get().webEnabled) await this.proxy.start();
+    return { dryRun: false, summary: summarize(plan), applied, errors, status: await this.getStatus() };
   }
 
   async shutdown() {

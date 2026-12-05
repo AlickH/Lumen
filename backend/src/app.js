@@ -158,6 +158,20 @@ function createApp({ env, service, logger }) {
     res.json({ ok: true, rules: service.proxy.list() });
   }));
 
+  api.post('/web/:id/subrules', asyncRoute(async (req, res) => {
+    res.status(201).json({ rule: await service.proxy.addSubrule(req.params.id, req.body || {}) });
+  }));
+  api.patch('/web/:id/subrules/:subId', asyncRoute(async (req, res) => {
+    res.json({ rule: await service.proxy.updateSubrule(req.params.id, req.params.subId, req.body || {}) });
+  }));
+  api.delete('/web/:id/subrules/:subId', asyncRoute(async (req, res) => {
+    res.json({ rule: await service.proxy.removeSubrule(req.params.id, req.params.subId) });
+  }));
+
+  api.post('/import/lucky', asyncRoute(async (req, res) => {
+    res.json(await service.importFromLucky(req.body || {}));
+  }));
+
   api.get('/frp', asyncRoute(async (req, res) => {
     res.json({ instances: service.frp.list(), version: await service.frp.version() });
   }));

@@ -182,7 +182,12 @@ test('proxies can be added to a running instance without restarting frpc', { ski
     });
     assert.deepEqual(after.proxies.map((p) => p.name), ['a']);
     assert.equal(manager.runtimeFor(instanceId).child, childBefore, 'adding a service must not restart frpc');
-    assert.equal(after.proxies[0].status?.status, 'running');
+    // frpc 从 wait start 到 running 有短暂延迟，轮询等它稳定。
+    const becameRunning = await waitFor(async () => {
+      const status = await manager.refreshStatus(instanceId);
+      return (status?.tcp || []).some((item) => item.name === 'a' && item.status === 'running');
+    });
+    assert.equal(becameRunning, true, 'the new service should reach running');
 
     // 再添加一个服务到同一份配置
     after = await manager.addProxy(instanceId, {
