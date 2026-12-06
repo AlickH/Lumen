@@ -62,6 +62,7 @@ module.exports = {
   label: '自定义回调',
   credentialFields: [],
   supportsProxied: false,
+  minTtl: 60,
   async sync(record, changes) {
     const results = [];
     for (const change of changes) results.push(await syncRecord(record, change));

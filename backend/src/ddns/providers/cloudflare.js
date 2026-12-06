@@ -77,6 +77,8 @@ module.exports = {
     { key: 'token', label: 'API 令牌', type: 'password', required: true, hint: '需具备 Zone.DNS 编辑权限的区域令牌' },
   ],
   supportsProxied: true,
+  // Cloudflare 允许 1（自动）。
+  minTtl: 1,
   async sync(record, changes) {
     const token = record.credentials.token;
     if (!token) throw new AppError('Cloudflare 需要填写 API 令牌', { status: 400 });

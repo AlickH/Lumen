@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { normalizeSubrule, parseBasicAuth, buildTargetUrl } = require('../src/proxy/manager');
+const { WebProxyManager, normalizeSubrule, parseBasicAuth, buildTargetUrl } = require('../src/proxy/manager');
 const { domainMatches } = require('../src/certificates/manager');
 
 test('parseBasicAuth accepts multiple users and blank passwords', () => {
@@ -40,4 +40,20 @@ test('domainMatches handles exact and wildcard domains', () => {
   assert.equal(domainMatches('*.example.com', 'b.a.example.com'), true);
   assert.equal(domainMatches('example.com', 'a.example.com'), false);
   assert.equal(domainMatches('example.com', ''), false);
+});
+
+test('path prefixes match whole segments only', () => {
+  const matcher = Object.create(WebProxyManager.prototype);
+  const entry = {
+    listener: {
+      subrules: [{ id: 's', name: 's', enabled: true, domains: [], pathPrefix: '/api', target: 'http://127.0.0.1:1', ruleType: 'proxy' }],
+      defaultSubrule: null,
+    },
+  };
+  const hit = (path) => matcher.matchSubrule(entry, { headers: { host: 'x' }, url: path }) !== null;
+
+  assert.equal(hit('/apixyz/secret'), false);
+  assert.equal(hit('/api'), true);
+  assert.equal(hit('/api/'), true);
+  assert.equal(hit('/api/users'), true);
 });

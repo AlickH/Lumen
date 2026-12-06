@@ -23,28 +23,62 @@ export interface DdnsHistoryItem {
   message: string;
 }
 
-export interface DdnsRecord {
+export interface Credential {
   id: string;
   name: string;
-  enabled: boolean;
-  provider: DdnsProviderId;
+  provider: string;
   providerLabel: string;
-  zone: string;
+  values: Record<string, string>;
+  hasSecrets: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DdnsRecord {
+  id: string;
   domain: string;
+  zone: string;
   recordType: DdnsRecordType;
   ttl: number;
   proxied: boolean;
-  ipInterface: string;
-  credentials: Record<string, string>;
-  successKeyword: string;
-  method: string;
+  enabled: boolean;
+  remark: string;
   lastRunAt: number;
-  lastResult: '' | 'ok' | 'error' | 'pending';
+  lastResult: '' | 'ok' | 'error';
   lastMessage: string;
   lastIp: string;
   lastIpV6: string;
   changedAt: number;
-  history: DdnsHistoryItem[];
+}
+
+export interface IpSource {
+  mode: 'sources' | 'interface' | 'router' | 'command';
+  command: string;
+  interface: string;
+  router: { host: string; port: number; username: string; password: string; command: string };
+}
+
+export interface DdnsProfile {
+  id: string;
+  name: string;
+  provider: string;
+  providerLabel: string;
+  credentialId: string;
+  ipv4: IpSource;
+  ipv6: IpSource;
+  enabled: boolean;
+  minTtl: number;
+  lastRunAt: number;
+  lastResult: '' | 'ok' | 'error';
+  lastMessage: string;
+  lastIp: string;
+  lastIpV6: string;
+  lastAppliedIp: string;
+  lastAppliedAt: number;
+  pendingIp: string;
+  pendingCount: number;
+  createdAt: number;
+  records: DdnsRecord[];
 }
 
 export type CertificateSource = 'acme' | 'upload' | 'path';
@@ -57,6 +91,7 @@ export interface Certificate {
   source: CertificateSource;
   challenge: 'dns-01' | 'http-01';
   provider: string;
+  credentialId: string;
   credentials: Record<string, string>;
   zone: string;
   httpPort: number;
@@ -141,6 +176,13 @@ export interface FrpProxy {
   useEncryption: boolean;
   useCompression: boolean;
   bandwidthLimit: string;
+  bandwidthLimitMode: 'client' | 'server';
+  loadBalancerGroup: string;
+  loadBalancerGroupKey: string;
+  healthCheck: FrpHealthCheck;
+  requestHeaders: FrpNamedValue[];
+  responseHeaders: FrpNamedValue[];
+  metadatas: FrpNamedValue[];
   status?: { name: string; status: string; err: string; local_addr: string; remote_addr: string } | null;
 }
 
@@ -160,6 +202,41 @@ export interface FrpVisitor {
   keepTunnelOpen: boolean;
 }
 
+export interface FrpTransport {
+  poolCount: number;
+  tcpMux: boolean;
+  tcpMuxKeepaliveInterval: number;
+  connectServerLocalIP: string;
+  dialServerTimeout: number;
+  dialServerKeepalive: number;
+  heartbeatInterval: number;
+  heartbeatTimeout: number;
+  quic: { keepalivePeriod: number; maxIdleTimeout: number; maxIncomingStreams: number };
+  tls: {
+    enable: boolean;
+    certFile: string;
+    keyFile: string;
+    trustedCaFile: string;
+    serverName: string;
+    useSystemCa: boolean;
+    disableCustomTLSFirstByte: boolean;
+  };
+}
+
+export interface FrpNamedValue {
+  name: string;
+  value: string;
+}
+
+export interface FrpHealthCheck {
+  type: '' | 'tcp' | 'http';
+  timeoutSeconds: number;
+  maxFailed: number;
+  intervalSeconds: number;
+  path: string;
+  httpHeaders: FrpNamedValue[];
+}
+
 export interface FrpInstance {
   id: string;
   name: string;
@@ -176,6 +253,11 @@ export interface FrpInstance {
   proxyUrl: string;
   poolCount: number;
   logLevel: string;
+  clientId: string;
+  loginFailExit: boolean;
+  natHoleStunServer: string;
+  transport: FrpTransport;
+  log: { maxDays: number; disablePrintColor: boolean };
   adminPort: number;
   adminUser: string;
   adminPassword: string;
@@ -191,6 +273,7 @@ export interface FrpInstance {
 export interface Settings {
   ddnsEnabled: boolean;
   ddnsIntervalSeconds: number;
+  ddnsConfirmRounds: number;
   ipSourcesV4: string[];
   ipSourcesV6: string[];
   ipInterface: string;
@@ -201,6 +284,7 @@ export interface Settings {
   sslCheckHours: number;
   acmeEmail: string;
   acmeDirectory: string;
+  acmeCustomDirectory: string;
   acmePreferredChain: string;
   acmeUseStaging: boolean;
   frpEnabled: boolean;

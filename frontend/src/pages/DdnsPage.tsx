@@ -1,66 +1,237 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Globe2, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { ChevronDown, Globe2, KeyRound, Play, Plus, RefreshCw, Settings2, Trash2, Zap } from 'lucide-react';
 import { api } from '../lib/api';
 import { useToast } from '../context/ToastContext';
 import { Badge, Button, Card, ConfirmDialog, EmptyState, Modal, Segmented, Switch } from '../components/ui';
-import { formatDateTime, formatRelative } from '../lib/format';
+import { ListInput, SelectInput, TextInput } from '../components/form';
+import { CredentialPicker } from '../components/CredentialPicker';
+import { formatRelative, joinLines, splitLines } from '../lib/format';
 import { useI18n } from '../context/I18nContext';
-import { SelectInput, TextInput } from '../components/form';
-import type { DdnsProvider, DdnsRecord, DdnsRecordType, Settings } from '../types';
+import type { Credential, DdnsProfile, DdnsProvider, DdnsRecord, DdnsRecordType, IpSource, Settings } from '../types';
 
-interface FormState {
+interface ProfileForm {
   id: string;
   name: string;
-  enabled: boolean;
   provider: string;
-  zone: string;
+  credentialId: string;
+  ipv4: IpSourceForm;
+  ipv6: IpSourceForm;
+  enabled: boolean;
+}
+
+interface IpSourceForm {
+  mode: 'sources' | 'interface' | 'router' | 'command';
+  command: string;
+  interface: string;
+  routerHost: string;
+  routerPort: string;
+  routerUser: string;
+  routerPassword: string;
+  routerCommand: string;
+}
+
+const EMPTY_IP_SOURCE: IpSourceForm = {
+  mode: 'sources',
+  command: '',
+  interface: '',
+  routerHost: '',
+  routerPort: '22',
+  routerUser: '',
+  routerPassword: '',
+  routerCommand: '',
+};
+
+interface RecordForm {
+  profileId: string;
+  id: string;
   domain: string;
+  zone: string;
   recordType: DdnsRecordType;
   ttl: string;
   proxied: boolean;
-  ipInterface: string;
-  credentials: Record<string, string>;
-  successKeyword: string;
-  method: string;
+  enabled: boolean;
+  remark: string;
 }
 
-const EMPTY_FORM: FormState = {
+const EMPTY_PROFILE: ProfileForm = {
   id: '',
   name: '',
+  provider: 'aliyun',
+  credentialId: '',
+  ipv4: { ...EMPTY_IP_SOURCE },
+  ipv6: { ...EMPTY_IP_SOURCE },
   enabled: true,
-  provider: 'cloudflare',
-  zone: '',
-  domain: '',
-  recordType: 'A',
-  ttl: '600',
-  proxied: false,
-  ipInterface: '',
-  credentials: {},
-  successKeyword: '',
-  method: 'GET',
 };
+
+function toIpForm(source: IpSource | undefined): IpSourceForm {
+  if (!source) return { ...EMPTY_IP_SOURCE };
+  return {
+    mode: source.mode,
+    command: source.command || '',
+    interface: source.interface || '',
+    routerHost: source.router?.host || '',
+    routerPort: String(source.router?.port || 22),
+    routerUser: source.router?.username || '',
+    routerPassword: source.router?.password || '',
+    routerCommand: source.router?.command || '',
+  };
+}
+
+function toIpPayload(form: IpSourceForm) {
+  return {
+    mode: form.mode,
+    command: form.command,
+    interface: form.interface,
+    router: {
+      host: form.routerHost,
+      port: Number(form.routerPort) || 22,
+      username: form.routerUser,
+      password: form.routerPassword,
+      command: form.routerCommand,
+    },
+  };
+}
+
+function describeSource(source: IpSource | undefined, t: (key: string) => string): string {
+  if (!source) return t('ddns.ipModeSources');
+  if (source.mode === 'command') return source.command || t('ddns.ipModeCommand');
+  if (source.mode === 'interface') return source.interface || t('ddns.ipModeInterface');
+  if (source.mode === 'router') return source.router?.host || t('ddns.ipModeRouter');
+  return t('ddns.ipModeSources');
+}
+
+function IpSourceEditor({
+  label,
+  value,
+  onChange,
+  onPreview,
+  previewing,
+  preview,
+  sourcesList,
+}: {
+  label: string;
+  value: IpSourceForm;
+  onChange: (next: IpSourceForm) => void;
+  onPreview: () => void;
+  previewing: boolean;
+  preview: string;
+  sourcesList: string[];
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="rounded-lg border border-line/8 bg-surface/40 p-2.5">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <span className="text-[11px] font-medium text-ink/85">{label}</span>
+        <Segmented<'sources' | 'interface' | 'router' | 'command'>
+          value={value.mode}
+          onChange={(mode) => onChange({ ...value, mode })}
+          size="sm"
+          options={[
+            { value: 'sources', label: t('ddns.ipModeSources') },
+            { value: 'interface', label: t('ddns.ipModeInterface') },
+            { value: 'router', label: t('ddns.ipModeRouter') },
+            { value: 'command', label: t('ddns.ipModeCommand') },
+          ]}
+        />
+        <Button
+          variant="ghost"
+          size="sm"
+          className="ml-auto"
+          icon={<Play className="h-3 w-3" />}
+          loading={previewing}
+          onClick={onPreview}
+        >
+          {t('ddns.previewIp')}
+        </Button>
+      </div>
+      {preview ? (
+        <p className={`mb-2 break-all rounded border px-2 py-1 mono text-[11px] ${
+          preview.startsWith('✗')
+            ? 'border-danger/20 bg-danger/5 text-danger/90'
+            : 'border-accent/20 bg-accent/5 text-accent'
+        }`}>
+          {preview}
+        </p>
+      ) : null}
+      {value.mode === 'command' ? (
+        <TextInput
+          label={t('ddns.ipCommand')}
+          value={value.command}
+          onChange={(next) => onChange({ ...value, command: next })}
+          placeholder="curl -s -4 https://ip.3322.net"
+          hint={t('ddns.ipCommandHint')}
+          mono
+        />
+      ) : value.mode === 'interface' ? (
+        <TextInput
+          label={t('ddns.interface')}
+          value={value.interface}
+          onChange={(next) => onChange({ ...value, interface: next })}
+          placeholder="bond1-ovs"
+          hint={t('ddns.interfaceHint')}
+          mono
+        />
+      ) : value.mode === 'router' ? (
+        <div className="grid gap-2 sm:grid-cols-2">
+          <TextInput label={t('ddns.routerHost')} value={value.routerHost} mono
+            onChange={(next) => onChange({ ...value, routerHost: next })} placeholder="192.168.31.1" />
+          <TextInput label={t('ddns.routerPort')} type="number" value={value.routerPort}
+            onChange={(next) => onChange({ ...value, routerPort: next })} placeholder="22" />
+          <TextInput label={t('ddns.routerUser')} value={value.routerUser}
+            onChange={(next) => onChange({ ...value, routerUser: next })} placeholder="root" />
+          <TextInput label={t('ddns.routerPassword')} type="password" value={value.routerPassword}
+            onChange={(next) => onChange({ ...value, routerPassword: next })} />
+          <TextInput label={t('ddns.routerCommand')} value={value.routerCommand} mono
+            onChange={(next) => onChange({ ...value, routerCommand: next })}
+            placeholder="ubus call network.interface.wan status"
+            hint={t('ddns.routerCommandHint')} />
+        </div>
+      ) : (
+        <div className="space-y-1">
+          <p className="text-[10px] text-muted/70">{t('ddns.ipSourcesHint')}</p>
+          <div className="space-y-0.5">
+            {(value.mode === 'sources' ? sourcesList : []).map((url) => (
+              <p key={url} className="break-all mono text-[10px] text-muted/85">· {url}</p>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function DdnsPage() {
   const { toast } = useToast();
-  const { t, locale } = useI18n();
-  const [records, setRecords] = useState<DdnsRecord[]>([]);
+  const { t } = useI18n();
+  const [profiles, setProfiles] = useState<DdnsProfile[]>([]);
   const [providers, setProviders] = useState<DdnsProvider[]>([]);
+  const [, setCredentials] = useState<Credential[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
-  const [form, setForm] = useState<FormState | null>(null);
-  const [removing, setRemoving] = useState<DdnsRecord | null>(null);
+  const [expanded, setExpanded] = useState('');
+  const [profileForm, setProfileForm] = useState<ProfileForm | null>(null);
+  const [recordForm, setRecordForm] = useState<RecordForm | null>(null);
+  const [removingProfile, setRemovingProfile] = useState<DdnsProfile | null>(null);
+  const [removingRecord, setRemovingRecord] = useState<{ profile: DdnsProfile; record: DdnsRecord } | null>(null);
+  const [profileTab, setProfileTab] = useState<'basic' | 'provider' | 'ip' | 'records'>('basic');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsDraft, setSettingsDraft] = useState<Settings | null>(null);
+  const [detected, setDetected] = useState('');
+  const [ipPreview, setIpPreview] = useState<{ ipv4: string; ipv6: string }>({ ipv4: '', ipv6: '' });
 
   const load = useCallback(async () => {
     try {
-      const [list, providerList, status] = await Promise.all([
-        api.get<{ records: DdnsRecord[] }>('ddns'),
+      const [list, providerList, status, credList] = await Promise.all([
+        api.get<{ profiles: DdnsProfile[] }>('ddns'),
         api.get<{ providers: DdnsProvider[] }>('ddns/providers'),
         api.get<{ settings: Settings }>('settings'),
+        api.get<{ credentials: Credential[] }>('credentials'),
       ]);
-      setRecords(list.records);
+      setProfiles(list.profiles);
       setProviders(providerList.providers);
       setSettings(status.settings);
+      setCredentials(credList.credentials);
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error');
     } finally {
@@ -72,55 +243,45 @@ export function DdnsPage() {
     void load();
   }, [load]);
 
-  const activeProvider = useMemo(
-    () => providers.find((item) => item.id === form?.provider) || providers[0] || null,
-    [providers, form?.provider],
-  );
+  const disabled = settings ? !settings.ddnsEnabled : false;
 
-  const openForm = (record?: DdnsRecord) => {
-    if (record) {
-      setForm({
-        id: record.id,
-        name: record.name,
-        enabled: record.enabled,
-        provider: record.provider,
-        zone: record.zone,
-        domain: record.domain,
-        recordType: record.recordType,
-        ttl: String(record.ttl),
-        proxied: record.proxied,
-        ipInterface: record.ipInterface,
-        credentials: { ...record.credentials },
-        successKeyword: record.successKeyword,
-        method: record.method || 'GET',
+  const openProfile = (profile?: DdnsProfile) => {
+    setProfileTab('basic');
+    setIpPreview({ ipv4: '', ipv6: '' });
+    if (profile) {
+      setProfileForm({
+        id: profile.id,
+        name: profile.name,
+        provider: profile.provider,
+        credentialId: profile.credentialId,
+        ipv4: toIpForm(profile.ipv4),
+        ipv6: toIpForm(profile.ipv6),
+        enabled: profile.enabled,
       });
       return;
     }
-    setForm({ ...EMPTY_FORM, credentials: {} });
+    setProfileForm({ ...EMPTY_PROFILE });
   };
 
-  const save = async () => {
-    if (!form) return;
-    setBusy('save');
+  const saveProfile = async () => {
+    if (!profileForm) return;
+    setBusy('profile');
     try {
       const payload = {
-        name: form.name || form.domain,
-        enabled: form.enabled,
-        provider: form.provider,
-        zone: form.zone,
-        domain: form.domain,
-        recordType: form.recordType,
-        ttl: Number(form.ttl) || 600,
-        proxied: form.proxied,
-        ipInterface: form.ipInterface,
-        credentials: form.credentials,
-        successKeyword: form.successKeyword,
-        method: form.method,
+        name: profileForm.name,
+        provider: profileForm.provider,
+        credentialId: profileForm.credentialId,
+        ipv4: toIpPayload(profileForm.ipv4),
+        ipv6: toIpPayload(profileForm.ipv6),
+        enabled: profileForm.enabled,
       };
-      if (form.id) await api.patch(`ddns/${form.id}`, payload);
-      else await api.post('ddns', payload);
-      toast(t('ddns.saved'), 'success');
-      setForm(null);
+      if (profileForm.id) await api.patch(`ddns/${profileForm.id}`, payload);
+      else {
+        const created = await api.post<{ profile: DdnsProfile }>('ddns', { ...payload, records: [] });
+        setExpanded(created.profile.id);
+      }
+      toast(t('ddns.profileSaved'), 'success');
+      setProfileForm(null);
       await load();
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error');
@@ -129,12 +290,98 @@ export function DdnsPage() {
     }
   };
 
-  const syncOne = async (record: DdnsRecord) => {
-    setBusy(record.id);
+  const removeProfile = async () => {
+    if (!removingProfile) return;
+    setBusy('removeProfile');
     try {
-      await api.post(`ddns/${record.id}/sync`, {}, { timeoutMs: 90000 });
+      await api.delete(`ddns/${removingProfile.id}`);
+      toast(t('ddns.profileDeleted'), 'success');
+      setRemovingProfile(null);
+      await load();
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const openRecord = (profile: DdnsProfile, record?: DdnsRecord) => {
+    if (record) {
+      setRecordForm({
+        profileId: profile.id,
+        id: record.id,
+        domain: record.domain,
+        zone: record.zone,
+        recordType: record.recordType,
+        ttl: String(record.ttl),
+        proxied: record.proxied,
+        enabled: record.enabled,
+        remark: record.remark || '',
+      });
+      return;
+    }
+    setRecordForm({
+      profileId: profile.id,
+      id: '',
+      domain: '',
+      zone: profile.records[0]?.zone || '',
+      recordType: 'A',
+      ttl: String(profile.minTtl || 600),
+      proxied: false,
+      enabled: true,
+      remark: '',
+    });
+  };
+
+  const saveRecord = async () => {
+    if (!recordForm) return;
+    setBusy('record');
+    try {
+      const payload = {
+        domain: recordForm.domain,
+        zone: recordForm.zone,
+        recordType: recordForm.recordType,
+        ttl: Number(recordForm.ttl) || 600,
+        proxied: recordForm.proxied,
+        enabled: recordForm.enabled,
+        remark: recordForm.remark,
+      };
+      const result = recordForm.id
+        ? await api.patch<{ profile: DdnsProfile }>(`ddns/${recordForm.profileId}/records/${recordForm.id}`, payload)
+        : await api.post<{ profile: DdnsProfile }>(`ddns/${recordForm.profileId}/records`, payload);
+      setProfiles((prev) => prev.map((item) => (item.id === result.profile.id ? result.profile : item)));
+      toast(t('ddns.recordSaved'), 'success');
+      setRecordForm(null);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const removeRecord = async () => {
+    if (!removingRecord) return;
+    setBusy('removeRecord');
+    try {
+      const result = await api.delete<{ profile: DdnsProfile }>(
+        `ddns/${removingRecord.profile.id}/records/${removingRecord.record.id}`,
+      );
+      setProfiles((prev) => prev.map((item) => (item.id === result.profile.id ? result.profile : item)));
+      toast(t('ddns.recordDeleted'), 'success');
+      setRemovingRecord(null);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const syncProfile = async (profile: DdnsProfile) => {
+    setBusy(profile.id);
+    try {
+      await api.post(`ddns/${profile.id}/sync`, {}, { timeoutMs: 120000 });
+      await load();
       toast(t('ddns.synced'), 'success');
-      await load();
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error');
       await load();
@@ -143,36 +390,23 @@ export function DdnsPage() {
     }
   };
 
-  const toggle = async (record: DdnsRecord, enabled: boolean) => {
+  const toggleRecord = async (profile: DdnsProfile, record: DdnsRecord, enabled: boolean) => {
     try {
-      await api.patch(`ddns/${record.id}`, { enabled });
-      await load();
+      const result = await api.patch<{ profile: DdnsProfile }>(
+        `ddns/${profile.id}/records/${record.id}`, { enabled },
+      );
+      setProfiles((prev) => prev.map((item) => (item.id === result.profile.id ? result.profile : item)));
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error');
-    }
-  };
-
-  const remove = async () => {
-    if (!removing) return;
-    setBusy('remove');
-    try {
-      await api.delete(`ddns/${removing.id}`);
-      toast(t('ddns.deleted'), 'success');
-      setRemoving(null);
-      await load();
-    } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), 'error');
-    } finally {
-      setBusy('');
     }
   };
 
   const runAll = async () => {
     setBusy('all');
     try {
-      await api.post('ddns/run', {}, { timeoutMs: 120000 });
-      toast(t('ddns.runAllDone'), 'success');
+      await api.post('ddns/run', {}, { timeoutMs: 180000 });
       await load();
+      toast(t('ddns.runAllDone'), 'success');
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error');
     } finally {
@@ -180,13 +414,73 @@ export function DdnsPage() {
     }
   };
 
-  const disabled = settings ? !settings.ddnsEnabled : false;
+  const profileRecords = useMemo(
+    () => profiles.find((item) => item.id === profileForm?.id)?.records || [],
+    [profiles, profileForm?.id],
+  );
+
+  // 按当前填写的方式实际取一次地址，先确认再保存。
+  const previewIp = async (form: ProfileForm, family: 4 | 6) => {
+    setBusy(family === 4 ? 'preview4' : 'preview6');
+    try {
+      const source = toIpPayload(family === 4 ? form.ipv4 : form.ipv6);
+      const result = await api.post<{ ip: string; source: string }>(
+        'ip/detect',
+        { family, ...source },
+        { timeoutMs: 60000 },
+      );
+      setIpPreview((prev) => ({ ...prev, [family === 4 ? 'ipv4' : 'ipv6']: `${result.ip}（${result.source}）` }));
+    } catch (error) {
+      setIpPreview((prev) => ({
+        ...prev,
+        [family === 4 ? 'ipv4' : 'ipv6']: `✗ ${error instanceof Error ? error.message : String(error)}`,
+      }));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const openSettings = () => {
+    setSettingsDraft(settings ? { ...settings } : null);
+    setDetected('');
+    setSettingsOpen(true);
+  };
+
+  const patchSettings = async (patch: Partial<Settings>) => {
+    if (!settingsDraft) return;
+    const merged = { ...settingsDraft, ...patch };
+    setSettingsDraft(merged);
+    try {
+      const result = await api.patch<{ settings: Settings }>('settings', patch);
+      setSettings(result.settings);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'error');
+      await load();
+    }
+  };
+
+  const detectNow = async (family: 4 | 6) => {
+    setBusy(family === 4 ? 'detect4' : 'detect6');
+    try {
+      const result = await api.post<{ ip: string; source: string }>('ip/detect', { family }, { timeoutMs: 40000 });
+      setDetected(`IPv${family}: ${result.ip}（${result.source}）`);
+    } catch (error) {
+      setDetected(`IPv${family}: ✗ ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const activeProvider = useMemo(
+    () => providers.find((item) => item.id === profileForm?.provider) || null,
+    [providers, profileForm?.provider],
+  );
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="primary" size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => openForm()}>
-          {t('ddns.add')}
+        <Button variant="primary" size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => openProfile()}>
+          {t('ddns.addProfile')}
         </Button>
         <Button
           variant="secondary"
@@ -199,220 +493,474 @@ export function DdnsPage() {
           {t('ddns.syncAll')}
         </Button>
         {disabled ? <Badge tone="warning">{t('ddns.disabledHint')}</Badge> : null}
-        <span className="ml-auto text-[11px] text-muted">
-          {settings ? `${settings.ddnsIntervalSeconds}s` : ''}
-        </span>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="ml-auto"
+          icon={<Settings2 className="h-3.5 w-3.5" />}
+          onClick={openSettings}
+        >
+          {t('common.pageSettings')}
+        </Button>
       </div>
 
       {loading ? (
         <Card className="text-sm text-muted">{t('common.loading')}</Card>
-      ) : records.length === 0 ? (
+      ) : profiles.length === 0 ? (
         <Card padded={false}>
           <EmptyState
             icon={<Globe2 className="h-5 w-5" />}
             title={t('ddns.empty')}
             description={t('ddns.emptyHint')}
-            action={<Button variant="primary" size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => openForm()}>{t('ddns.add')}</Button>}
+            action={<Button variant="primary" size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => openProfile()}>{t('ddns.addProfile')}</Button>}
           />
         </Card>
       ) : (
         <div className="space-y-2.5">
-          {records.map((record) => (
-            <Card key={record.id} className="space-y-2.5">
-              <div className="flex flex-wrap items-start gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="truncate text-sm font-medium text-ink">{record.name}</span>
-                    <Badge tone={record.lastResult === 'error' ? 'danger' : record.lastResult === 'ok' ? 'success' : 'neutral'}>
-                      {record.lastResult === 'ok'
-                        ? t('ddns.resultOk')
-                        : record.lastResult === 'error'
-                          ? t('ddns.resultError')
-                          : t('ddns.neverRun')}
-                    </Badge>
-                    <Badge tone="neutral">{record.providerLabel}</Badge>
-                    <Badge tone="accent">{record.recordType === 'A+AAAA' ? 'A + AAAA' : record.recordType}</Badge>
+          {profiles.map((profile) => {
+            const isOpen = expanded === profile.id;
+            const errors = profile.records.filter((item) => item.lastResult === 'error').length;
+            return (
+              <Card key={profile.id} className="space-y-2.5">
+                <div className="flex flex-wrap items-start gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <KeyRound className="h-3.5 w-3.5 shrink-0 text-muted/70" />
+                      <span className="truncate text-sm font-medium text-ink">{profile.name}</span>
+                      <Badge tone="neutral">{profile.providerLabel}</Badge>
+                      <Badge tone="neutral">{t('ddns.domainCount', { count: profile.records.length })}</Badge>
+                      {errors ? <Badge tone="danger">{t('ddns.failedCount', { count: errors })}</Badge> : null}
+                      {profile.lastResult === 'ok' ? <Badge tone="success">{t('ddns.resultOk')}</Badge> : null}
+                    </div>
+                    <p className="mt-1 break-all mono text-[11px] text-muted">
+                      IPv4：{describeSource(profile.ipv4, t)}
+                      {' · '}IPv6：{describeSource(profile.ipv6, t)}
+                      {profile.lastIp ? ` · ${profile.lastIp}` : ''}
+                      {profile.lastRunAt ? ` · ${formatRelative(profile.lastRunAt, t)}` : ''}
+                    </p>
                   </div>
-                  <p className="mt-1 break-all mono text-[11px] text-muted">{record.domain}</p>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon={<RefreshCw className="h-3.5 w-3.5" />}
+                      loading={busy === profile.id}
+                      onClick={() => { void syncProfile(profile); }}
+                    >
+                      {t('ddns.syncOne')}
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => openProfile(profile)}>{t('ddns.editProfile')}</Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="text-danger/80 hover:text-danger"
+                      icon={<Trash2 className="h-3.5 w-3.5" />}
+                      onClick={() => setRemovingProfile(profile)}
+                    />
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={<ChevronDown className={`h-3.5 w-3.5 transition ${isOpen ? 'rotate-180' : ''}`} />}
+                      onClick={() => setExpanded(isOpen ? '' : profile.id)}
+                    />
+                  </div>
                 </div>
-                <div className="flex items-center gap-1">
-                  <Switch checked={record.enabled} onChange={(value) => { void toggle(record, value); }} label={t('common.enable')} />
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    icon={<RefreshCw className="h-3.5 w-3.5" />}
-                    loading={busy === record.id}
-                    onClick={() => { void syncOne(record); }}
-                  >
-                    {t('ddns.syncOne')}
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={() => openForm(record)}>{t('common.edit')}</Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="text-danger/80 hover:text-danger"
-                    icon={<Trash2 className="h-3.5 w-3.5" />}
-                    onClick={() => setRemoving(record)}
-                  />
-                </div>
-              </div>
 
-              <div className="grid gap-x-4 gap-y-1.5 text-[11px] sm:grid-cols-2 lg:grid-cols-4">
-                <Field label={t('ddns.lastIp')} value={[record.lastIp, record.lastIpV6].filter(Boolean).join(' / ') || '—'} mono />
-                <Field label={t('ddns.lastRun')} value={record.lastRunAt ? formatRelative(record.lastRunAt, t) : t('ddns.neverRun')} />
-                <Field label={t('ddns.changedAt')} value={record.changedAt ? formatDateTime(record.changedAt, locale) : '—'} />
-                <Field label={t('ddns.ttl')} value={String(record.ttl)} />
-              </div>
+                {profile.lastMessage ? (
+                  <div className={`rounded-lg px-2.5 py-1.5 text-[11px] ${profile.lastResult === 'error' ? 'border border-danger/12 bg-danger/5 text-danger/90' : 'border border-line/8 bg-surface2/60 text-muted'}`}>
+                    {profile.lastMessage}
+                  </div>
+                ) : null}
 
-              {record.lastMessage ? (
-                <div className={`flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] ${record.lastResult === 'error' ? 'border border-danger/12 bg-danger/5 text-danger/90' : 'border border-line/8 bg-surface2/60 text-muted'}`}>
-                  {record.lastResult === 'error' ? <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" /> : null}
-                  <span className="min-w-0 flex-1 break-all">{record.lastMessage}</span>
-                </div>
-              ) : null}
-            </Card>
-          ))}
+                {isOpen ? (
+                  <div className="space-y-2 border-t border-line/8 pt-2.5">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-[11px] font-medium uppercase tracking-wide text-muted">
+                        {t('ddns.records')}（{profile.records.length}）
+                      </h3>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        icon={<Plus className="h-3.5 w-3.5" />}
+                        onClick={() => openRecord(profile)}
+                      >
+                        {t('ddns.addRecord')}
+                      </Button>
+                    </div>
+                    {profile.records.length ? (
+                      <div className="space-y-1.5">
+                        {profile.records.map((record) => (
+                          <div key={record.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-line/8 bg-surface2/50 px-2.5 py-1.5">
+                            <span className="text-[12px] font-medium text-ink/90">{record.domain}</span>
+                            <span className="rounded border border-line/12 px-1 text-[10px] text-muted">
+                              {record.recordType === 'A+AAAA' ? 'A + AAAA' : record.recordType}
+                            </span>
+                            <span className="text-[10px] text-muted/70">TTL {record.ttl}</span>
+                            {record.remark ? <span className="text-[11px] text-muted/70">{record.remark}</span> : null}
+                            <span className={`text-[11px] ${record.lastResult === 'error' ? 'text-danger/80' : 'text-muted'}`}>
+                              {record.lastResult === 'ok'
+                                ? t('ddns.resultOk')
+                                : record.lastResult === 'error'
+                                  ? t('ddns.resultError')
+                                  : t('ddns.neverRun')}
+                            </span>
+                            <div className="ml-auto flex items-center gap-1">
+                              <Switch checked={record.enabled} onChange={(value) => { void toggleRecord(profile, record, value); }} />
+                              <Button variant="ghost" size="sm" onClick={() => openRecord(profile, record)}>{t('common.edit')}</Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="text-danger/80 hover:text-danger"
+                                icon={<Trash2 className="h-3.5 w-3.5" />}
+                                onClick={() => setRemovingRecord({ profile, record })}
+                              />
+                            </div>
+                            {record.lastMessage ? (
+                              <span className={`w-full break-all text-[11px] ${record.lastResult === 'error' ? 'text-danger/80' : 'text-muted/70'}`}>
+                                {record.lastMessage}
+                              </span>
+                            ) : null}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="rounded-lg border border-dashed border-line/12 px-2.5 py-2 text-[11px] text-muted/70">
+                        {t('ddns.noRecords')}
+                      </p>
+                    )}
+                  </div>
+                ) : null}
+              </Card>
+            );
+          })}
         </div>
       )}
 
+      {/* 主配置：IP 获取方式 + DNS 服务商 */}
+      {/* 动态域名自身的运行参数 */}
       <Modal
-        open={form !== null}
-        onClose={() => setForm(null)}
-        title={form?.id ? t('ddns.edit') : t('ddns.add')}
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        title={t('ddns.pageSettings')}
         size="lg"
-        footer={(
-          <>
-            <Button variant="ghost" size="sm" onClick={() => setForm(null)}>{t('common.cancel')}</Button>
-            <Button variant="primary" size="sm" loading={busy === 'save'} onClick={() => { void save(); }}>{t('common.save')}</Button>
-          </>
-        )}
+        footer={<Button variant="primary" size="sm" onClick={() => setSettingsOpen(false)}>{t('common.done')}</Button>}
       >
-        {form ? (
-          <div className="space-y-3">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <TextInput label={t('ddns.name')} value={form.name} onChange={(value) => setForm({ ...form, name: value })} placeholder={form.domain || 'home'} />
-              <TextInput label={t('ddns.domain')} value={form.domain} onChange={(value) => setForm({ ...form, domain: value })} placeholder="home.example.com" hint={t('ddns.domainHint')} mono />
-              <SelectInput
-                label={t('ddns.provider')}
-                value={form.provider}
-                options={providers.map((item) => ({ value: item.id, label: item.label }))}
-                onChange={(value) => setForm({ ...form, provider: value, credentials: {} })}
+        {settingsDraft ? (
+          <div className="space-y-4">
+            <label className="flex items-center gap-2 text-[12px] text-muted">
+              <Switch
+                checked={settingsDraft.ddnsEnabled}
+                onChange={(value) => { void patchSettings({ ddnsEnabled: value }); }}
               />
-              <TextInput label={t('ddns.zone')} value={form.zone} onChange={(value) => setForm({ ...form, zone: value })} placeholder="example.com" hint={t('ddns.zoneHint')} mono />
-              <div>
-                <label className="mb-1 block text-[11px] text-muted">{t('ddns.recordType')}</label>
-                <Segmented<DdnsRecordType>
-                  value={form.recordType}
-                  onChange={(value) => setForm({ ...form, recordType: value })}
-                  options={[
-                    { value: 'A', label: 'A' },
-                    { value: 'AAAA', label: 'AAAA' },
-                    { value: 'A+AAAA', label: 'A + AAAA' },
-                  ]}
-                />
-              </div>
-              <TextInput label={t('ddns.ttl')} value={form.ttl} onChange={(value) => setForm({ ...form, ttl: value })} placeholder="600" type="number" />
+              {t('settings.ddnsEnabled')}
+            </label>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <TextInput
+                label={t('settings.ddnsInterval')}
+                value={String(settingsDraft.ddnsIntervalSeconds)}
+                onChange={(value) => { void patchSettings({ ddnsIntervalSeconds: Number(value) || 300 }); }}
+                type="number"
+                hint={t('ddns.intervalHint')}
+              />
+              <TextInput
+                label={t('settings.confirmRounds')}
+                value={String(settingsDraft.ddnsConfirmRounds ?? 2)}
+                onChange={(value) => { void patchSettings({ ddnsConfirmRounds: Number(value) || 2 }); }}
+                type="number"
+                hint={t('settings.confirmRoundsHint')}
+              />
             </div>
 
-            <div className="rounded-lg border border-line/8 bg-surface2/50 p-3">
-              <p className="mb-2 text-[11px] font-medium text-ink/80">{t('ddns.credentials')}</p>
-              <div className="grid gap-3 sm:grid-cols-2">
-                {(activeProvider?.credentialFields || []).map((field) => (
-                  <TextInput
-                    key={field.key}
-                    label={field.label + (field.required ? '' : `（${t('common.optional')}）`)}
-                    value={form.credentials[field.key] || ''}
-                    onChange={(value) => setForm({ ...form, credentials: { ...form.credentials, [field.key]: value } })}
-                    type={field.type === 'password' ? 'password' : 'text'}
-                    hint={field.hint}
-                  />
-                ))}
-                {activeProvider?.id === 'callback' ? (
-                  <>
-                    <TextInput
-                      label={t('ddns.callbackUrl')}
-                      value={form.credentials.url || ''}
-                      onChange={(value) => setForm({ ...form, credentials: { ...form.credentials, url: value } })}
-                      placeholder="https://api.example.com/update?ip={ip}&domain={domain}"
-                      mono
-                    />
-                    <SelectInput
-                      label={t('ddns.method')}
-                      value={form.credentials.method || 'GET'}
-                      options={[
-                        { value: 'GET', label: 'GET' },
-                        { value: 'POST', label: 'POST' },
-                        { value: 'PUT', label: 'PUT' },
-                      ]}
-                      onChange={(value) => setForm({ ...form, credentials: { ...form.credentials, method: value } })}
-                    />
-                    <TextInput
-                      label="BasicAuth 用户名"
-                      value={form.credentials.username || ''}
-                      onChange={(value) => setForm({ ...form, credentials: { ...form.credentials, username: value } })}
-                    />
-                    <TextInput
-                      label="BasicAuth 密码"
-                      value={form.credentials.password || ''}
-                      onChange={(value) => setForm({ ...form, credentials: { ...form.credentials, password: value } })}
-                      type="password"
-                    />
-                    <TextInput
-                      label={t('ddns.successKeyword')}
-                      value={form.successKeyword}
-                      onChange={(value) => setForm({ ...form, successKeyword: value })}
-                    />
-                  </>
-                ) : null}
+            <div className="space-y-2 rounded-lg border border-line/8 bg-surface2/50 p-3">
+              <p className="text-[11px] font-medium text-ink/80">{t('ddns.ipSources')}</p>
+              <p className="text-[10px] leading-relaxed text-muted/70">{t('settings.ipSourcesHint')}</p>
+              <ListInput
+                label="IPv4"
+                value={settingsDraft.ipSourcesV4}
+                parse={splitLines}
+                format={joinLines}
+                onChange={(ipSourcesV4) => { void patchSettings({ ipSourcesV4 }); }}
+                textarea
+                rows={4}
+                mono
+              />
+              <ListInput
+                label="IPv6"
+                value={settingsDraft.ipSourcesV6}
+                parse={splitLines}
+                format={joinLines}
+                onChange={(ipSourcesV6) => { void patchSettings({ ipSourcesV6 }); }}
+                textarea
+                rows={3}
+                mono
+              />
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" size="sm" icon={<Zap className="h-3.5 w-3.5" />} loading={busy === 'detect4'} onClick={() => { void detectNow(4); }}>
+                  {t('ddns.testDetect')} IPv4
+                </Button>
+                <Button variant="secondary" size="sm" icon={<Zap className="h-3.5 w-3.5" />} loading={busy === 'detect6'} onClick={() => { void detectNow(6); }}>
+                  {t('ddns.testDetect')} IPv6
+                </Button>
               </div>
+              {detected ? <p className="break-all mono text-[11px] text-accent">{detected}</p> : null}
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
               <TextInput
-                label={t('ddns.interface')}
-                value={form.ipInterface}
-                onChange={(value) => setForm({ ...form, ipInterface: value })}
+                label={t('settings.ipInterface')}
+                value={settingsDraft.ipInterface}
+                onChange={(value) => { void patchSettings({ ipInterface: value }); }}
                 placeholder="bond1-ovs"
-                hint={t('ddns.interfaceHint')}
+                hint={t('settings.ipInterfaceHint')}
                 mono
               />
-              <div className="flex items-end pb-1">
+              <TextInput
+                label={t('settings.publicIpOverride')}
+                value={settingsDraft.publicIpOverride}
+                onChange={(value) => { void patchSettings({ publicIpOverride: value }); }}
+                hint={t('settings.publicIpOverrideHint')}
+                mono
+              />
+            </div>
+          </div>
+        ) : null}
+      </Modal>
+
+      {/* 主配置：按 Tab 组织 */}
+      <Modal
+        open={profileForm !== null}
+        onClose={() => setProfileForm(null)}
+        title={profileForm?.id ? t('ddns.editProfile') : t('ddns.addProfile')}
+        size="lg"
+        footer={(
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setProfileForm(null)}>{t('common.cancel')}</Button>
+            <Button variant="primary" size="sm" loading={busy === 'profile'} onClick={() => { void saveProfile(); }}>{t('common.save')}</Button>
+          </>
+        )}
+      >
+        {profileForm ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap gap-1 border-b border-line/8">
+              {([
+                ['basic', t('ddns.tabBasic')],
+                ['provider', t('ddns.tabProvider')],
+                ['ip', t('ddns.tabIp')],
+                ['records', t('ddns.tabRecords')],
+              ] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setProfileTab(key)}
+                  className={`-mb-px border-b-2 px-3 py-2 text-[12px] transition ${
+                    profileTab === key
+                      ? 'border-accent text-ink'
+                      : 'border-transparent text-muted hover:text-ink'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {profileTab === 'basic' ? (
+              <div className="space-y-3">
+                <TextInput
+                  label={t('ddns.profileName')}
+                  value={profileForm.name}
+                  onChange={(value) => setProfileForm({ ...profileForm, name: value })}
+                  placeholder={activeProvider?.label || ''}
+                />
                 <label className="flex items-center gap-2 text-[12px] text-muted">
-                  <Switch checked={form.enabled} onChange={(value) => setForm({ ...form, enabled: value })} />
+                  <Switch checked={profileForm.enabled} onChange={(value) => setProfileForm({ ...profileForm, enabled: value })} />
                   {t('common.enable')}
                 </label>
               </div>
-            </div>
+            ) : null}
 
-            {activeProvider?.supportsProxied ? (
-              <label className="flex items-center gap-2 text-[12px] text-muted">
-                <Switch checked={form.proxied} onChange={(value) => setForm({ ...form, proxied: value })} />
-                {t('ddns.proxied')}
-              </label>
+            {profileTab === 'provider' ? (
+              <div className="space-y-3">
+                <SelectInput
+                  label={t('ddns.provider')}
+                  value={profileForm.provider}
+                  options={providers.map((item) => ({ value: item.id, label: item.label }))}
+                  onChange={(value) => setProfileForm({ ...profileForm, provider: value, credentialId: '' })}
+                />
+                <CredentialPicker
+                  providers={providers}
+                  provider={profileForm.provider}
+                  value={profileForm.credentialId}
+                  onChange={(credentialId) => setProfileForm({ ...profileForm, credentialId })}
+                />
+              </div>
+            ) : null}
+
+            {profileTab === 'ip' ? (
+              <div className="space-y-3">
+                <p className="text-[10px] leading-relaxed text-muted/70">{t('ddns.ipVariableHint')}</p>
+                <IpSourceEditor
+                  label="IPv4"
+                  value={profileForm.ipv4}
+                  onChange={(ipv4) => setProfileForm({ ...profileForm, ipv4 })}
+                  onPreview={() => { void previewIp(profileForm, 4); }}
+                  previewing={busy === 'preview4'}
+                  preview={ipPreview.ipv4}
+                  sourcesList={settings?.ipSourcesV4 || []}
+                />
+                <IpSourceEditor
+                  label="IPv6"
+                  value={profileForm.ipv6}
+                  onChange={(ipv6) => setProfileForm({ ...profileForm, ipv6 })}
+                  onPreview={() => { void previewIp(profileForm, 6); }}
+                  previewing={busy === 'preview6'}
+                  preview={ipPreview.ipv6}
+                  sourcesList={settings?.ipSourcesV6 || []}
+                />
+              </div>
+            ) : null}
+
+            {profileTab === 'records' ? (
+              profileForm.id ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-muted">{t('ddns.records')}（{profileRecords.length}）</span>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon={<Plus className="h-3.5 w-3.5" />}
+                      onClick={() => {
+                        const profile = profiles.find((item) => item.id === profileForm.id);
+                        // 叠加在配置弹窗之上，不关闭主面板，避免丢失未保存的改动。
+                        if (profile) openRecord(profile);
+                      }}
+                    >
+                      {t('ddns.addRecord')}
+                    </Button>
+                  </div>
+                  {profileRecords.length ? (
+                    <div className="space-y-1.5">
+                      {profileRecords.map((record) => (
+                        <div key={record.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-line/8 bg-surface2/50 px-2.5 py-1.5">
+                          <span className="text-[12px] text-ink/90">{record.domain}</span>
+                          <span className="rounded border border-line/12 px-1 text-[10px] text-muted">
+                            {record.recordType === 'A+AAAA' ? 'A + AAAA' : record.recordType}
+                          </span>
+                          <span className="text-[10px] text-muted/70">TTL {record.ttl}</span>
+                          <div className="ml-auto flex items-center gap-1">
+                            <Switch
+                              checked={record.enabled}
+                              onChange={(enabled) => {
+                                const profile = profiles.find((item) => item.id === profileForm.id);
+                                if (profile) void toggleRecord(profile, record, enabled);
+                              }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="rounded-lg border border-dashed border-line/12 px-2.5 py-2 text-[11px] text-muted/70">
+                      {t('ddns.noRecords')}
+                    </p>
+                  )}
+                  <p className="text-[10px] leading-relaxed text-muted/60">{t('ddns.recordsTabHint')}</p>
+                </div>
+              ) : (
+                <p className="rounded-lg border border-line/8 bg-surface2/50 px-3 py-2 text-[11px] leading-relaxed text-muted">
+                  {t('ddns.saveFirstHint')}
+                </p>
+              )
             ) : null}
           </div>
         ) : null}
       </Modal>
 
+      {/* 域名记录：只填域名本身 */}
+      <Modal
+        open={recordForm !== null}
+        onClose={() => setRecordForm(null)}
+        title={recordForm?.id ? t('ddns.editRecord') : t('ddns.addRecord')}
+        size="md"
+        footer={(
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setRecordForm(null)}>{t('common.cancel')}</Button>
+            <Button variant="primary" size="sm" loading={busy === 'record'} onClick={() => { void saveRecord(); }}>{t('common.save')}</Button>
+          </>
+        )}
+      >
+        {recordForm ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <TextInput
+              label={t('ddns.domain')}
+              value={recordForm.domain}
+              onChange={(value) => setRecordForm({ ...recordForm, domain: value })}
+              placeholder="home.example.com"
+              hint={t('ddns.domainHint')}
+              mono
+            />
+            <TextInput
+              label={t('ddns.zone')}
+              value={recordForm.zone}
+              onChange={(value) => setRecordForm({ ...recordForm, zone: value })}
+              placeholder="example.com"
+              hint={t('ddns.zoneHint')}
+              mono
+            />
+            <div>
+              <p className="mb-1.5 text-[11px] text-muted">{t('ddns.recordType')}</p>
+              <Segmented<DdnsRecordType>
+                value={recordForm.recordType}
+                onChange={(value) => setRecordForm({ ...recordForm, recordType: value })}
+                options={[
+                  { value: 'A', label: 'A' },
+                  { value: 'AAAA', label: 'AAAA' },
+                  { value: 'A+AAAA', label: 'A + AAAA' },
+                ]}
+              />
+            </div>
+            <TextInput
+              label={t('ddns.ttl')}
+              value={recordForm.ttl}
+              onChange={(value) => setRecordForm({ ...recordForm, ttl: value })}
+              type="number"
+              hint={t('ddns.ttlHint')}
+            />
+            <TextInput
+              label={t('ddns.remark')}
+              value={recordForm.remark}
+              onChange={(value) => setRecordForm({ ...recordForm, remark: value })}
+              placeholder={t('common.optional')}
+            />
+            <div className="flex items-end pb-2">
+              <label className="flex items-center gap-2 text-[12px] text-muted">
+                <Switch checked={recordForm.enabled} onChange={(value) => setRecordForm({ ...recordForm, enabled: value })} />
+                {t('common.enable')}
+              </label>
+            </div>
+          </div>
+        ) : null}
+      </Modal>
+
       <ConfirmDialog
-        open={removing !== null}
+        open={removingProfile !== null}
         title={t('common.delete')}
-        message={`${t('common.delete')} ${removing?.name ?? ''}?`}
+        message={`${t('common.delete')} ${removingProfile?.name ?? ''}? ${removingProfile ? t('ddns.deleteProfileHint', { count: removingProfile.records.length }) : ''}`}
         danger
-        pending={busy === 'remove'}
-        onClose={() => setRemoving(null)}
-        onConfirm={() => { void remove(); }}
+        pending={busy === 'removeProfile'}
+        onClose={() => setRemovingProfile(null)}
+        onConfirm={() => { void removeProfile(); }}
       />
-    </div>
-  );
-}
 
-
-function Field({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
-  return (
-    <div className="min-w-0">
-      <span className="text-muted/70">{label}</span>
-      <p className={`truncate text-ink/80 ${mono ? 'mono' : ''}`} title={value}>{value}</p>
+      <ConfirmDialog
+        open={removingRecord !== null}
+        title={t('common.delete')}
+        message={`${t('common.delete')} ${removingRecord?.record.domain ?? ''}?`}
+        danger
+        pending={busy === 'removeRecord'}
+        onClose={() => setRemovingRecord(null)}
+        onConfirm={() => { void removeRecord(); }}
+      />
     </div>
   );
 }

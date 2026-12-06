@@ -6,7 +6,7 @@ import { Badge, Button, Card, ConfirmDialog, EmptyState, Modal, StatusDot, Switc
 import { SelectInput, TextInput, ToggleRow } from '../components/form';
 import { SubruleEditor } from '../components/WebSubruleEditor';
 import { useI18n } from '../context/I18nContext';
-import type { Certificate, WebRule, WebSubrule } from '../types';
+import type { Certificate, Settings, WebRule, WebSubrule } from '../types';
 
 interface ListenerForm {
   id: string;
@@ -52,6 +52,7 @@ export function WebPage() {
   const { toast } = useToast();
   const { t } = useI18n();
   const [rules, setRules] = useState<WebRule[]>([]);
+  const [settings, setSettings] = useState<Settings | null>(null);
   const [certificates, setCertificates] = useState<Certificate[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
@@ -62,12 +63,14 @@ export function WebPage() {
 
   const load = useCallback(async () => {
     try {
-      const [web, certs] = await Promise.all([
+      const [web, certs, cfg] = await Promise.all([
         api.get<{ rules: WebRule[] }>('web'),
         api.get<{ certificates: Certificate[] }>('certificates'),
+        api.get<{ settings: Settings }>('settings'),
       ]);
       setRules(web.rules);
       setCertificates(certs.certificates);
+      setSettings(cfg.settings);
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error');
     } finally {
@@ -83,6 +86,17 @@ export function WebPage() {
     () => certificates.filter((item) => item.hasCertificate && item.hasKey),
     [certificates],
   );
+
+  const patchSettings = async (patch: Partial<Settings>) => {
+    setSettings((prev) => (prev ? { ...prev, ...patch } : prev));
+    try {
+      const result = await api.patch<{ settings: Settings }>('settings', patch);
+      setSettings(result.settings);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'error');
+      await load();
+    }
+  };
 
   const openForm = (rule?: WebRule) => {
     if (rule) {
@@ -185,6 +199,12 @@ export function WebPage() {
           {t('common.refresh')}
         </Button>
         {usable.length === 0 ? <Badge tone="warning">{t('certificates.empty')}</Badge> : null}
+        {settings ? (
+          <label className="ml-auto flex items-center gap-2 text-[11px] text-muted">
+            <Switch checked={settings.webEnabled} onChange={(value) => { void patchSettings({ webEnabled: value }); }} />
+            {t('settings.webEnabled')}
+          </label>
+        ) : null}
       </div>
 
       {loading ? (

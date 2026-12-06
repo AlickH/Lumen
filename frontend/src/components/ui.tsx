@@ -1,6 +1,7 @@
 import {
   useEffect,
   useId,
+  useRef,
   useState,
   type ButtonHTMLAttributes,
   type InputHTMLAttributes,
@@ -11,6 +12,8 @@ import { createPortal } from 'react-dom';
 import { Check, Loader2, Search, X } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { useI18n } from '../context/I18nContext';
+
+const dialogs: symbol[] = [];
 
 export function Button({
   variant = 'secondary',
@@ -217,19 +220,27 @@ export function Modal({
   size?: 'sm' | 'md' | 'lg';
 }) {
   const id = useId();
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
     if (!open) return;
+    // 只有最上层弹窗响应 Esc，否则嵌套弹窗会被一次按键全部关闭。
+    const token = Symbol('modal');
+    dialogs.push(token);
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key !== 'Escape') return;
+      if (dialogs[dialogs.length - 1] !== token) return;
+      closeRef.current();
     };
     document.addEventListener('keydown', onKey);
-    const previous = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
+      const index = dialogs.indexOf(token);
+      if (index !== -1) dialogs.splice(index, 1);
       document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = previous;
+      if (!dialogs.length) document.body.style.overflow = '';
     };
-  }, [open, onClose]);
+  }, [open]);
   const { t } = useI18n();
   if (!open) return null;
   const widths = { sm: 'max-w-md', md: 'max-w-xl', lg: 'max-w-3xl' };

@@ -3,9 +3,11 @@
 rm -f "${TRIM_APPDEST}/app.sock"
 
 if [ "${remove_data:-false}" = "true" ] || [ "${remove_data:-0}" = "1" ]; then
-  case "${TRIM_PKGVAR}" in
-    /vol*/@appdata/*|/var/apps/*/var)
-      rm -rf -- "${TRIM_PKGVAR}"
+  # 只删除本应用自己的数据目录；解析后的绝对路径必须逐层匹配，避免误删整卷。
+  target="$(readlink -f -- "${TRIM_PKGVAR}" 2>/dev/null || true)"
+  case "${target}" in
+    /vol*/@appdata/lumen|/var/apps/lumen/var)
+      rm -rf -- "${target}"
       ;;
     *)
       echo "Refusing to remove unexpected data path: ${TRIM_PKGVAR}" >&2

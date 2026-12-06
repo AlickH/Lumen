@@ -1,6 +1,7 @@
 const http = require('node:http');
 const https = require('node:https');
 const fs = require('node:fs');
+const net = require('node:net');
 const path = require('node:path');
 const tls = require('node:tls');
 const { JsonCollection } = require('../store');
@@ -47,7 +48,7 @@ function normalizeListener(input) {
     port: Number(input.port) || 0,
     tls: Boolean(input.tls),
     certificateId: cleanText(input.certificateId, 40),
-    // 没有子规则命中时使用的兜底转发（Lucky 的「默认子规则」）。
+    // 没有子规则命中时使用的兜底转发。
     defaultSubrule: input.defaultSubrule ? normalizeSubrule(input.defaultSubrule) : null,
     subrules,
     createdAt: Number(input.createdAt) || Date.now(),
@@ -83,6 +84,25 @@ function basicAuthOk(users, header) {
   const user = decoded.slice(0, index);
   const password = decoded.slice(index + 1);
   return users.some((entry) => entry.user === user && entry.password === password);
+}
+
+// 两条监听规则能否同时绑定端口：相同地址必然冲突，通配地址覆盖同族地址。
+// 0.0.0.0 只占 IPv4，:: 在未开 ipv6Only 时同时占用 IPv4。
+function hostsOverlap(leftHost, rightHost) {
+  const left = leftHost || '0.0.0.0';
+  const right = rightHost || '0.0.0.0';
+  if (left === right) return true;
+  if (left === '::' || right === '::') return true;
+  if (left === '0.0.0.0') return !net.isIPv6(right);
+  if (right === '0.0.0.0') return !net.isIPv6(left);
+  return false;
+}
+
+// 路径前缀按路径段匹配，/api 不应命中 /apixyz。
+function pathPrefixMatches(prefix, pathname) {
+  if (!prefix || prefix === '/') return false;
+  const base = prefix.replace(/\/+$/, '');
+  return pathname === base || pathname.startsWith(`${base}/`);
 }
 
 function joinPaths(base, extra) {
@@ -140,6 +160,8 @@ class WebProxyManager {
     this.certificates = certificates;
     this.store = new JsonCollection({ file: `${dataDir}/web-rules.json`, normalize: normalizeListener });
     this.listeners = new Map();
+    // 端口被其他规则占用的规则，等占用方解除后重试。
+    this.blocked = new Set();
     this.counters = new Map();
     this.agents = this.createAgents();
     this.stats = { requests: 0, activeConnections: 0, listeners: 0 };
@@ -191,6 +213,15 @@ class WebProxyManager {
     if (!rule.name) rule.name = `规则 ${rule.port}`;
     if (!rule.port || rule.port < 1 || rule.port > 65535) {
       throw Object.assign(new Error('监听端口必须是 1-65535'), { status: 400 });
+    }
+    if (rule.enabled) {
+      const conflict = this.store.list().find((other) => other.id !== rule.id
+        && other.enabled
+        && other.port === rule.port
+        && hostsOverlap(other.listenHost, rule.listenHost));
+      if (conflict) {
+        throw Object.assign(new Error(`端口 ${rule.port} 已被规则「${conflict.name}」使用`), { status: 409, code: 'conflict' });
+      }
     }
     if (rule.tls && !rule.certificateId) {
       throw Object.assign(new Error('启用 TLS 的规则必须选择证书'), { status: 400 });
@@ -255,6 +286,7 @@ class WebProxyManager {
     if (!record) return false;
     await this.detachRule(record);
     for (const sub of record.subrules) this.counters.delete(sub.id);
+    this.blocked.delete(id);
     return this.store.remove(id);
   }
 
@@ -320,7 +352,17 @@ class WebProxyManager {
       this.listeners.delete(key);
       await closeServer(entry?.server);
     }
+    this.blocked.clear();
     this.stats.listeners = 0;
+  }
+
+  // 重新应用所有规则：刷新证书上下文，并把之前监听失败的端口再试一次。
+  async reload() {
+    if (!this.settings.get().webEnabled) return this.stats;
+    for (const rule of this.store.list()) {
+      if (rule.enabled) await this.applyRule(rule);
+    }
+    return this.stats;
   }
 
   async reloadCertificates() {
@@ -336,11 +378,19 @@ class WebProxyManager {
     }
     const key = this.listenKey(rule);
     const entry = this.listeners.get(key);
+    if (entry && entry.listener?.id !== rule.id) {
+      const owner = entry.listener?.name || '另一条规则';
+      this.blocked.add(rule.id);
+      entry.errors.set(rule.id, `端口 ${rule.port} 已被规则「${owner}」使用`);
+      this.logger.error('web', `规则 ${rule.name} 未启动：端口 ${rule.port} 已被「${owner}」使用`);
+      return;
+    }
     if (entry) {
       entry.listener = rule;
       if (rule.tls) await this.refreshContext(entry);
       return;
     }
+    this.blocked.delete(rule.id);
     const created = {
       server: null,
       listener: rule,
@@ -355,10 +405,23 @@ class WebProxyManager {
   async detachRule(rule) {
     const key = this.listenKey(rule);
     const entry = this.listeners.get(key);
-    if (!entry) return;
+    // 同端口可能同时存在一条占用方和一条被阻塞的规则，只能关闭属于自己的监听。
+    if (!entry || entry.listener?.id !== rule.id) return;
     this.listeners.delete(key);
     await closeServer(entry.server);
     this.stats.listeners = this.listeners.size;
+    await this.reapplyBlocked();
+  }
+
+  async reapplyBlocked() {
+    for (const id of [...this.blocked]) {
+      const rule = this.store.get(id);
+      if (!rule || !rule.enabled) {
+        this.blocked.delete(id);
+        continue;
+      }
+      await this.applyRule(rule);
+    }
   }
 
   async refreshContext(entry) {
@@ -442,7 +505,7 @@ class WebProxyManager {
     const scored = [];
     for (const sub of subs) {
       const domainHit = sub.domains.length ? sub.domains.some((item) => domainMatches(item, host)) : false;
-      const pathHit = sub.pathPrefix !== '/' && pathname.startsWith(sub.pathPrefix);
+      const pathHit = pathPrefixMatches(sub.pathPrefix, pathname);
       if (!domainHit && !pathHit) continue;
       // 域名越具体、路径越长优先级越高；纯路径规则次之。
       const domainWeight = domainHit ? Math.max(...sub.domains.map((item) => item.replace(/^\*\./, '').length)) : 0;
@@ -606,6 +669,10 @@ class WebProxyManager {
     const rule = this.matchSubrule(entry, req);
     if (!rule || rule.ruleType !== 'proxy' || !rule.websocket) {
       socket.destroy();
+      return;
+    }
+    if (rule.basicAuth && !basicAuthOk(parseBasicAuth(rule.basicAuth), req.headers.authorization)) {
+      socket.end('HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm="Lumen"\r\n\r\n');
       return;
     }
     let target;

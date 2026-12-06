@@ -223,7 +223,7 @@ test('proxies can be added to a running instance without restarting frpc', { ski
 
     // 改连接参数才需要重启
     const childBeforeConn = manager.runtimeFor(instanceId).child;
-    after = await manager.update(instanceId, { poolCount: 3 });
+    after = await manager.update(instanceId, { transport: { poolCount: 3 } });
     assert.notEqual(manager.runtimeFor(instanceId).child, childBeforeConn, 'connection changes restart frpc');
     assert.equal(after.running, true);
 

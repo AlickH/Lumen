@@ -1,3 +1,19 @@
+export function splitComma(text: string): string[] {
+  return text.split(',').map((item) => item.trim()).filter(Boolean);
+}
+
+export function joinComma(items: string[]): string {
+  return items.join(', ');
+}
+
+export function splitLines(text: string): string[] {
+  return text.split('\n').map((line) => line.trim()).filter(Boolean);
+}
+
+export function joinLines(items: string[]): string {
+  return items.join('\n');
+}
+
 export function formatNumber(value: number, locale = 'zh'): string {
   return new Intl.NumberFormat(locale === 'zh' ? 'zh-CN' : 'en-US').format(value || 0);
 }

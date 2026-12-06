@@ -51,9 +51,16 @@ async function call(record, action, params = {}) {
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
     const response = await fetch(`${ENDPOINT}?${query}`, { signal: controller.signal });
-    const data = await response.json().catch(() => null);
+    const text = await response.text();
+    let data = null;
+    try { data = JSON.parse(text); } catch { data = null; }
     if (!response.ok || !data) {
-      throw new AppError(`阿里云 DNS API 返回 HTTP ${response.status}`, { status: 502 });
+      // 阿里云的签名类错误会以 XML 返回，必须把原始响应带出来才看得出原因。
+      const detail = data?.Message || data?.Code || text.slice(0, 300);
+      throw new AppError(`阿里云 DNS API 返回 HTTP ${response.status}：${detail}`, {
+        status: 502,
+        code: 'upstream',
+      });
     }
     return data;
   } catch (error) {
@@ -151,6 +158,8 @@ module.exports = {
     { key: 'accessKeySecret', label: 'AccessKey Secret', type: 'password', required: true },
   ],
   supportsProxied: false,
+  // 阿里云要求解析记录 TTL ≥ 600。
+  minTtl: 600,
   async sync(record, changes) {
     const results = [];
     for (const change of changes) results.push(await syncRecord(record, change));

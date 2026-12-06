@@ -60,7 +60,8 @@ async function createDnsChallengePublisher(record, logger) {
     zone: zoneForRecord(name, record.zone),
     provider: provider.id,
     credentials: record.credentials || {},
-    ttl: 60,
+    // 用服务商允许的最小 TTL，验证记录不需要长缓存。
+    ttl: Math.max(60, Number(provider.minTtl) || 60),
     proxied: false,
   });
 

@@ -1,6 +1,6 @@
 # Lumen
 
-飞牛 fnOS 原生应用：把 **Lucky** 的动态域名、Web 服务、SSL/TLS 证书与 FRP 穿透四块能力，做成一个独立的 fnOS 应用。
+飞牛 fnOS 原生应用：动态域名、Web 服务、SSL/TLS 证书与 FRP 穿透。
 
 后端是 Node.js 常驻服务，通过飞牛统一网关（Unix Socket）对外提供面板；窗口外壳、200px 侧边栏与右侧圆角悬浮面板沿用 Momo 的飞牛原生外观。
 
@@ -31,7 +31,7 @@
 - DNS 服务商：Cloudflare（支持橙色云代理）、阿里云 DNS、腾讯云 DNSPod、dynv6、自定义回调。
 - 自定义回调支持 `{ip} {domain} {type} {zone}` 变量、GET/POST/PUT、BasicAuth、自定义请求头与成功关键字。
 - 公网地址检测按顺序尝试多个探测接口，失败自动切换；也可以指定网卡或固定 IPv4。
-- 每条任务记录上次同步时间、当前解析、变更时间与最近 20 条同步结果。
+- 每条任务记录上次同步时间、当前解析、变更时间与最近一次结果。
 - 可对单条任务立即同步，也可一键同步全部。
 
 ### SSL/TLS 证书
@@ -49,12 +49,12 @@
 ### Web 服务（反向代理）
 
 - 两级结构：一条**监听规则** = 一个端口 + 一张证书；下面挂任意多条**子规则**（域名/路径 → 后端）。
-  这与 Lucky 的「Web 服务规则 + 子规则」一一对应，便于整站迁移。
+  一条监听规则下可挂多条子规则，按域名与路径匹配。
 - 每个监听端口一个 `http` / `https` 服务器，命中时按「域名具体程度 + 路径长度」打分择优，可用兜底子规则接住未匹配请求。
-- HTTPS 使用 SNI 选择证书：同一端口可为不同域名挂不同证书。
+- HTTPS 监听使用规则绑定的证书；同一端口上的所有域名共用这张证书。
 - 规则类型：反向代理、重定向、静态文件服务。
 - 反向代理：可去掉路径前缀、保留原始 Host、忽略后端自签证书、追加 `X-Forwarded-*` / `X-Real-IP`、跨域、上游超时。
-- HTTP 基础认证：支持多用户，`!!!` 前缀可排除指定路径。
+- HTTP 基础认证：支持多用户。
 - WebSocket 透传（默认开启）。
 - 重定向支持 `{host} {port} {hostAndPort} {path} {PATH} {args} {Args} {ClientIP}` 变量，并可选择 301/302/307/308。
 - 静态站点直接把本地目录映射到路径，做了目录穿越防护。
@@ -72,19 +72,12 @@
 - 代理实时状态来自 frpc 管理接口（`running` / `waiting` / 错误信息），不是配置文件推断出来的。
 - 可查看实际下发的 frpc TOML 配置与实例日志。
 
-### 从 Lucky 迁移
-
-- 在「设置 → 从 Lucky 迁移」填入 Lucky 地址与账号，先「预检」看清单，再「开始迁移」。
-- 迁移范围：动态域名任务、SSL 证书（含证书与私钥本体）、Web 监听规则及其全部子规则、FRP 服务器连接。
-- 凭据一并迁移（Lucky 3.x 的 `credential-sources` 是明文），DNS 服务商密钥无需重填。
-- 证书直接取 Lucky 的下载包解出 PEM，不重新签发，到期时间原样保留。
-- 迁移只读 Lucky，不改动它；确认新配置可用后再停用旧应用。
-
 ### 通用
 
 - 面板需要 fnOS 管理员权限；写操作要求自定义请求头，防止 CSRF。
 - 正在被 Web 服务规则引用的证书不允许删除，会提示具体被哪些规则占用。
-- 支持导出/导入 JSON 备份（设置、DDNS、Web 规则、FRP；不含证书私钥）。
+- 支持导出/导入 JSON 备份（设置、DNS 凭据、DDNS、Web 规则、FRP；不含证书私钥）。
+  备份文件包含 DNS 与 FRP 的明文密钥，请按敏感文件保管。
 - 深色 / 浅色 / 跟随系统三种主题，可在侧边栏一键循环，或在「设置 → 外观」中选择。
 - 中文 / English / 跟随系统三种界面语言，侧边栏与「设置 → 外观」均可切换。
 - 键盘快捷键：`g` 加 `o d w c f l s` 切换页面，`?` 查看快捷键。
@@ -227,6 +220,7 @@ node --test backend/test/frp-integration.test.js
 | GET | `/certificates/:id/download?type=crt\|key` | 下载证书或私钥 |
 | GET/POST | `/web` | Web 规则列表 / 新增 |
 | PATCH/DELETE | `/web/:id` | 修改 / 删除监听规则 |
+| POST | `/web/reload` | 重新应用全部监听规则与证书 |
 | POST | `/web/:id/subrules` | 添加子规则 |
 | PATCH/DELETE | `/web/:id/subrules/:subId` | 修改 / 删除子规则 |
 | GET/POST | `/frp` | FRP 实例列表（含 frpc 版本）/ 新增 |
@@ -237,7 +231,6 @@ node --test backend/test/frp-integration.test.js
 | PATCH/DELETE | `/frp/:id/visitors/:visitorId` | 修改 / 删除访问者 |
 | POST | `/frp/:id/start` `stop` `restart` `reload` | 实例控制 |
 | GET | `/frp/:id/config` `/frp/:id/logs` | 实际配置 / 实例日志 |
-| POST | `/import/lucky` | 从 Lucky 预检或执行迁移（`dryRun`） |
 | GET | `/backup` | 导出备份 |
 | POST | `/restore` | 导入备份 |
 | GET | `/logs` | 增量日志 |
@@ -254,7 +247,6 @@ node --test backend/test/frp-integration.test.js
 
 ## 致谢
 
-- [Lucky](https://github.com/gdy666/lucky)：功能与交互参考。
 - [Momo](https://github.com/AlickH/Momo)：飞牛原生窗口外壳的参考实现。
 - [acme-client](https://github.com/publishlab/node-acme-client)（MIT）：ACME 协议客户端。
 - [frp](https://github.com/fatedier/frp)（Apache-2.0）：内网穿透内核。

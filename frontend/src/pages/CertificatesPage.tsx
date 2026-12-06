@@ -1,28 +1,23 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Download, FileKey2, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { AlertTriangle, Download, FileKey2, Plus, RefreshCw, Settings2, Sparkles, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useToast } from '../context/ToastContext';
 import { Badge, Button, Card, ConfirmDialog, EmptyState, Modal, Segmented, Switch } from '../components/ui';
-import { FormSection, SelectInput, TextInput, ToggleRow } from '../components/form';
+import { FormSection, SelectInput, TextInput } from '../components/form';
+import { CredentialPicker } from '../components/CredentialPicker';
 import { formatDate, formatDateTime } from '../lib/format';
 import { useI18n } from '../context/I18nContext';
-import type { Certificate, CertificateSource, DdnsProvider } from '../types';
+import type { Certificate, DdnsProvider, Settings } from '../types';
 
 interface FormState {
   id: string;
   name: string;
   domains: string;
-  source: CertificateSource;
   challenge: 'dns-01' | 'http-01';
   provider: string;
   zone: string;
-  credentials: Record<string, string>;
+  credentialId: string;
   keyType: 'ec-256' | 'rsa-2048';
-  importPath: string;
-  keyPath: string;
-  certificatePem: string;
-  keyPem: string;
-  autoRenew: boolean;
   enabled: boolean;
 }
 
@@ -30,17 +25,11 @@ const EMPTY_FORM: FormState = {
   id: '',
   name: '',
   domains: '',
-  source: 'acme',
   challenge: 'dns-01',
   provider: 'cloudflare',
   zone: '',
-  credentials: {},
+  credentialId: '',
   keyType: 'ec-256',
-  importPath: '',
-  keyPath: '',
-  certificatePem: '',
-  keyPem: '',
-  autoRenew: true,
   enabled: true,
 };
 
@@ -63,6 +52,8 @@ export function CertificatesPage() {
   const [form, setForm] = useState<FormState | null>(null);
   const [removing, setRemoving] = useState<Certificate | null>(null);
   const [issuing, setIssuing] = useState<Certificate | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsDraft, setSettingsDraft] = useState<Settings | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -84,10 +75,7 @@ export function CertificatesPage() {
   }, [load]);
 
   const dnsProviders = useMemo(() => providers.filter((item) => item.id !== 'callback'), [providers]);
-  const activeProvider = useMemo(
-    () => dnsProviders.find((item) => item.id === form?.provider) || dnsProviders[0] || null,
-    [dnsProviders, form?.provider],
-  );
+
 
   const openForm = (certificate?: Certificate) => {
     if (certificate) {
@@ -95,40 +83,29 @@ export function CertificatesPage() {
         id: certificate.id,
         name: certificate.name,
         domains: certificate.domains.join('\n'),
-        source: certificate.source,
         challenge: certificate.challenge,
         provider: certificate.provider || 'cloudflare',
         zone: certificate.zone,
-        credentials: { ...certificate.credentials },
+        credentialId: certificate.credentialId || '',
         keyType: certificate.keyType,
-        importPath: certificate.importPath,
-        keyPath: certificate.keyPath,
-        certificatePem: '',
-        keyPem: '',
-        autoRenew: certificate.autoRenew,
         enabled: certificate.enabled,
       });
       return;
     }
-    setForm({ ...EMPTY_FORM, credentials: {} });
+    setForm({ ...EMPTY_FORM });
   };
 
   const payloadFromForm = (state: FormState) => ({
     name: state.name,
     domains: state.domains.split('\n').map((item) => item.trim()).filter(Boolean),
-    source: state.source,
+    source: 'acme',
     challenge: state.challenge,
-    provider: state.source === 'acme' && state.challenge === 'dns-01' ? state.provider : '',
+    provider: state.challenge === 'dns-01' ? state.provider : '',
     zone: state.zone,
-    credentials: state.credentials,
+    credentialId: state.credentialId,
     keyType: state.keyType,
-    importPath: state.importPath,
-    keyPath: state.keyPath,
-    autoRenew: state.autoRenew,
+    autoRenew: true,
     enabled: state.enabled,
-    ...(state.source === 'upload' && state.certificatePem && state.keyPem
-      ? { certificatePem: state.certificatePem, keyPem: state.keyPem }
-      : {}),
   });
 
   const save = async () => {
@@ -166,16 +143,23 @@ export function CertificatesPage() {
     }
   };
 
-  const refreshFromPath = async (certificate: Certificate) => {
-    setBusy(certificate.id);
+  const openSettings = async () => {
     try {
-      await api.post(`certificates/${certificate.id}/refresh`, {});
-      toast(t('certificates.issued'), 'success');
-      await load();
+      const result = await api.get<{ settings: Settings }>('settings');
+      setSettingsDraft(result.settings);
+      setSettingsOpen(true);
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error');
-    } finally {
-      setBusy('');
+    }
+  };
+
+  const patchSettings = async (patch: Partial<Settings>) => {
+    if (!settingsDraft) return;
+    setSettingsDraft({ ...settingsDraft, ...patch });
+    try {
+      await api.patch('settings', patch);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'error');
     }
   };
 
@@ -215,6 +199,9 @@ export function CertificatesPage() {
         <Button variant="secondary" size="sm" icon={<RefreshCw className="h-3.5 w-3.5" />} onClick={() => { void load(); }}>
           {t('common.refresh')}
         </Button>
+        <Button variant="ghost" size="sm" className="ml-auto" icon={<Settings2 className="h-3.5 w-3.5" />} onClick={() => { void openSettings(); }}>
+          {t('common.pageSettings')}
+        </Button>
       </div>
 
       {loading ? (
@@ -237,13 +224,7 @@ export function CertificatesPage() {
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="truncate text-sm font-medium text-ink">{certificate.name}</span>
                     <Badge tone={STATUS_TONE[certificate.effectiveStatus] || 'neutral'}>{statusLabel(certificate.effectiveStatus)}</Badge>
-                    <Badge tone="neutral">
-                      {certificate.source === 'acme'
-                        ? t('certificates.sourceAcme')
-                        : certificate.source === 'upload'
-                          ? t('certificates.sourceUpload')
-                          : t('certificates.sourcePath')}
-                    </Badge>
+                    <Badge tone="accent">{t('certificates.autoRenewBadge')}</Badge>
                     {certificate.effectiveStatus !== 'pending' && certificate.daysLeft !== null ? (
                       <span className={`text-[11px] ${certificate.daysLeft <= 14 ? 'text-warning' : 'text-muted'}`}>
                         {certificate.effectiveStatus === 'expired'
@@ -255,21 +236,15 @@ export function CertificatesPage() {
                   <p className="mt-1 break-all mono text-[11px] text-muted">{certificate.domains.join(', ') || '—'}</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-1">
-                  {certificate.source === 'acme' ? (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      icon={<Sparkles className="h-3.5 w-3.5" />}
-                      loading={busy === 'issue' || certificate.effectiveStatus === 'pending'}
-                      onClick={() => setIssuing(certificate)}
-                    >
-                      {t('certificates.issue')}
-                    </Button>
-                  ) : certificate.source === 'path' ? (
-                    <Button variant="secondary" size="sm" icon={<RefreshCw className="h-3.5 w-3.5" />} loading={busy === certificate.id} onClick={() => { void refreshFromPath(certificate); }}>
-                      {t('certificates.refresh')}
-                    </Button>
-                  ) : null}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={<Sparkles className="h-3.5 w-3.5" />}
+                    loading={busy === 'issue' || certificate.effectiveStatus === 'pending'}
+                    onClick={() => setIssuing(certificate)}
+                  >
+                    {t('certificates.issue')}
+                  </Button>
                   {certificate.hasCertificate ? (
                     <>
                       <Button
@@ -338,17 +313,8 @@ export function CertificatesPage() {
       >
         {form ? (
           <div className="space-y-4">
-            <FormSection title={t('certificates.source')}>
+            <FormSection title={t('certificates.acmeSection')}>
               <div className="space-y-3">
-                <Segmented<CertificateSource>
-                  value={form.source}
-                  onChange={(value) => setForm({ ...form, source: value })}
-                  options={[
-                    { value: 'acme', label: t('certificates.sourceAcme') },
-                    { value: 'upload', label: t('certificates.sourceUpload') },
-                    { value: 'path', label: t('certificates.sourcePath') },
-                  ]}
-                />
                 <div className="grid gap-3 sm:grid-cols-2">
                   <TextInput label={t('certificates.name')} value={form.name} onChange={(value) => setForm({ ...form, name: value })} placeholder="example.com" />
                   <SelectInput
@@ -374,8 +340,7 @@ export function CertificatesPage() {
               </div>
             </FormSection>
 
-            {form.source === 'acme' ? (
-              <FormSection title={t('certificates.challenge')}>
+            <FormSection title={t('certificates.challenge')}>
                 <div className="space-y-3">
                   <Segmented<'dns-01' | 'http-01'>
                     value={form.challenge}
@@ -392,7 +357,7 @@ export function CertificatesPage() {
                           label={t('certificates.provider')}
                           value={form.provider}
                           options={dnsProviders.map((item) => ({ value: item.id, label: item.label }))}
-                          onChange={(value) => setForm({ ...form, provider: value, credentials: {} })}
+                          onChange={(value) => setForm({ ...form, provider: value, credentialId: '' })}
                         />
                         <TextInput
                           label={t('certificates.zone')}
@@ -402,17 +367,13 @@ export function CertificatesPage() {
                           hint={t('ddns.zoneHint')}
                           mono
                         />
-                        {(activeProvider?.credentialFields || []).map((field) => (
-                          <TextInput
-                            key={field.key}
-                            label={field.label}
-                            value={form.credentials[field.key] || ''}
-                            onChange={(value) => setForm({ ...form, credentials: { ...form.credentials, [field.key]: value } })}
-                            type={field.type === 'password' ? 'password' : 'text'}
-                            hint={field.hint}
-                          />
-                        ))}
                       </div>
+                      <CredentialPicker
+                        providers={dnsProviders}
+                        provider={form.provider}
+                        value={form.credentialId}
+                        onChange={(credentialId) => setForm({ ...form, credentialId })}
+                      />
                     </>
                   ) : (
                     <p className="rounded-lg border border-line/8 bg-surface2/40 px-3 py-2 text-[11px] leading-relaxed text-muted">
@@ -421,33 +382,93 @@ export function CertificatesPage() {
                   )}
                 </div>
               </FormSection>
-            ) : null}
 
-            {form.source === 'path' ? (
-              <FormSection title={t('certificates.sourcePath')}>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <TextInput label={t('certificates.importPath')} value={form.importPath} onChange={(value) => setForm({ ...form, importPath: value })} placeholder="/vol1/1000/certs/fullchain.pem" mono />
-                  <TextInput label={t('certificates.keyPath')} value={form.keyPath} onChange={(value) => setForm({ ...form, keyPath: value })} placeholder="/vol1/1000/certs/privkey.pem" mono />
-                </div>
-              </FormSection>
-            ) : null}
-
-            {form.source === 'upload' ? (
-              <FormSection title={t('certificates.sourceUpload')}>
-                <div className="space-y-3">
-                  <TextInput label={t('certificates.uploadCertificate')} value={form.certificatePem} onChange={(value) => setForm({ ...form, certificatePem: value })} textarea rows={5} mono placeholder="-----BEGIN CERTIFICATE-----" />
-                  <TextInput label={t('certificates.uploadKey')} value={form.keyPem} onChange={(value) => setForm({ ...form, keyPem: value })} textarea rows={5} mono placeholder="-----BEGIN PRIVATE KEY-----" />
-                </div>
-              </FormSection>
-            ) : null}
-
-            <div className="space-y-2">
-              <ToggleRow label={t('certificates.autoRenew')} checked={form.autoRenew} onChange={(value) => setForm({ ...form, autoRenew: value })} />
+            <div className="flex flex-wrap items-center gap-3">
               <label className="flex items-center gap-2 text-[12px] text-muted">
                 <Switch checked={form.enabled} onChange={(value) => setForm({ ...form, enabled: value })} />
                 {t('common.enable')}
               </label>
+              <span className="text-[11px] text-muted/70">{t('certificates.autoRenewAlways')}</span>
             </div>
+          </div>
+        ) : null}
+      </Modal>
+
+      {/* 证书自身的运行参数 */}
+      <Modal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        title={t('certificates.pageSettings')}
+        size="md"
+        footer={<Button variant="primary" size="sm" onClick={() => setSettingsOpen(false)}>{t('common.done')}</Button>}
+      >
+        {settingsDraft ? (
+          <div className="space-y-3">
+            <label className="flex items-center gap-2 text-[12px] text-muted">
+              <Switch
+                checked={settingsDraft.sslEnabled}
+                onChange={(value) => { void patchSettings({ sslEnabled: value }); }}
+              />
+              {t('certificates.autoRenewEnabled')}
+            </label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <TextInput
+                label={t('settings.sslRenewDays')}
+                value={String(settingsDraft.sslRenewDays)}
+                onChange={(value) => { void patchSettings({ sslRenewDays: Number(value) || 30 }); }}
+                type="number"
+                hint={t('certificates.renewDaysHint')}
+              />
+              <TextInput
+                label={t('settings.sslCheckHours')}
+                value={String(settingsDraft.sslCheckHours)}
+                onChange={(value) => { void patchSettings({ sslCheckHours: Number(value) || 6 }); }}
+                type="number"
+                hint={t('certificates.checkHoursHint')}
+              />
+              <SelectInput
+                label={t('settings.acmeDirectory')}
+                value={settingsDraft.acmeDirectory}
+                options={[
+                  { value: 'letsencrypt', label: t('acme.letsencrypt') },
+                  { value: 'zerossl', label: t('acme.zerossl') },
+                  { value: 'google', label: t('acme.google') },
+                  { value: 'buypass', label: t('acme.buypass') },
+                  { value: 'custom', label: t('acme.custom') },
+                ]}
+                onChange={(value) => { void patchSettings({ acmeDirectory: value }); }}
+              />
+              {settingsDraft.acmeDirectory === 'custom' ? (
+                <TextInput
+                  label={t('settings.acmeCustomDirectory')}
+                  value={settingsDraft.acmeCustomDirectory}
+                  onChange={(value) => { void patchSettings({ acmeCustomDirectory: value }); }}
+                  placeholder="https://acme.example.com/directory"
+                  mono
+                />
+              ) : null}
+              <TextInput
+                label={t('settings.acmePreferredChain')}
+                value={settingsDraft.acmePreferredChain}
+                onChange={(value) => { void patchSettings({ acmePreferredChain: value }); }}
+                hint={t('settings.acmePreferredChainHint')}
+                mono
+              />
+              <TextInput
+                label={t('settings.acmeEmail')}
+                value={settingsDraft.acmeEmail}
+                onChange={(value) => { void patchSettings({ acmeEmail: value }); }}
+                hint={t('settings.acmeEmailHint')}
+                type="email"
+              />
+            </div>
+            <label className="flex items-center gap-2 text-[12px] text-muted">
+              <Switch
+                checked={settingsDraft.acmeUseStaging}
+                onChange={(value) => { void patchSettings({ acmeUseStaging: value }); }}
+              />
+              {t('settings.acmeUseStaging')}
+            </label>
           </div>
         ) : null}
       </Modal>

@@ -8,7 +8,9 @@ const { AppError } = require('../errors');
 const { issueCertificate } = require('./acme');
 const { HttpChallengeServer } = require('./http-challenge');
 
-const SOURCE_TYPES = ['acme', 'upload', 'path'];
+// 证书只有一种形态：由 ACME 自动签发、到期前自动续签。
+// 迁移进来的旧证书会保留现有证书材料，但它同样走 ACME 续签。
+const SOURCE_TYPES = ['acme'];
 const CHALLENGE_TYPES = ['dns-01', 'http-01'];
 
 function normalizeCertificate(input) {
@@ -18,14 +20,16 @@ function normalizeCertificate(input) {
     domains: Array.isArray(input.domains)
       ? input.domains.map((item) => cleanText(item, 253).toLowerCase()).filter(Boolean)
       : [],
-    source: SOURCE_TYPES.includes(input.source) ? input.source : 'acme',
+    source: 'acme',
     challenge: CHALLENGE_TYPES.includes(input.challenge) ? input.challenge : 'dns-01',
     provider: cleanText(input.provider, 32),
+    zone: cleanText(input.zone, 253).toLowerCase(),
+    credentialId: cleanText(input.credentialId, 40),
     credentials: input.credentials && typeof input.credentials === 'object' ? input.credentials : {},
     httpPort: Number(input.httpPort) || 80,
     keyType: input.keyType === 'rsa-2048' ? 'rsa-2048' : 'ec-256',
-    importPath: cleanText(input.importPath, 400),
-    keyPath: cleanText(input.keyPath, 400),
+    importPath: '',
+    keyPath: '',
     enabled: input.enabled !== false,
     status: ['missing', 'valid', 'expiring', 'expired', 'error', 'pending'].includes(input.status)
       ? input.status
@@ -71,10 +75,11 @@ function statusFor(notAfter, renewDays) {
 }
 
 class CertificateManager {
-  constructor({ dataDir, logger, settings, onChanged, dnsResolver, findUsers }) {
+  constructor({ dataDir, logger, settings, credentials, onChanged, dnsResolver, findUsers }) {
     this.dataDir = dataDir;
     this.logger = logger;
     this.settings = settings;
+    this.credentials = credentials;
     this.onChanged = onChanged;
     this.dnsResolver = dnsResolver;
     this.findUsers = findUsers;
@@ -179,22 +184,25 @@ class CertificateManager {
     return updated;
   }
 
+  // DNS-01 走共享凭据；迁移来的旧证书可能仍把凭据内嵌在记录里。
+  resolveCredentials(record) {
+    if (record.credentialId && this.credentials) {
+      const found = this.credentials.get(record.credentialId);
+      if (found) return found.values;
+    }
+    return record.credentials || {};
+  }
+
   async create(payload) {
     const record = normalizeCertificate({ ...payload, id: '' });
     if (!record.name) record.name = record.domains[0] || '未命名证书';
-    if (record.source === 'upload') {
-      if (!record.certificatePem || !record.keyPem) throw new AppError('上传证书需要同时提供证书与私钥', { status: 400 });
-    }
-    if (!record.domains.length && record.source !== 'upload') {
+    if (!record.domains.length) {
       throw new AppError('请至少填写一个域名', { status: 400 });
     }
     const created = await this.store.add(record);
-    if (record.source === 'upload') {
-      const updated = await this.persistPem(created, record.certificatePem, record.keyPem);
-      return this.summarize(updated);
-    }
-    if (record.source === 'path') {
-      return this.summarize(await this.refreshFromPath(created.id));
+    // 迁移/导入时若带有证书材料，先落盘作为初始证书；之后仍由 ACME 续签。
+    if (record.certificatePem && record.keyPem) {
+      return this.summarize(await this.persistPem(created, record.certificatePem, record.keyPem));
     }
     return this.summarize(created);
   }
@@ -237,32 +245,17 @@ class CertificateManager {
     return removed;
   }
 
-  async refreshFromPath(id) {
-    const record = this.store.get(id);
-    if (!record) throw new AppError('证书不存在', { status: 404 });
-    if (!record.importPath || !record.keyPath) throw new AppError('请填写证书与私钥的文件路径', { status: 400 });
-    const [certificatePem, keyPem] = await Promise.all([
-      fs.readFile(record.importPath, 'utf8'),
-      fs.readFile(record.keyPath, 'utf8'),
-    ]);
-    const updated = await this.store.update(id, { certificatePem: '', keyPem: '' });
-    const result = await this.persistPem(updated, certificatePem, keyPem);
-    return this.summarize(result);
-  }
-
   async issue(id, { force = false } = {}) {
     if (this.busy.has(id)) throw new AppError('该证书正在签发中，请稍后再试', { status: 409 });
     const record = this.store.get(id);
     if (!record) throw new AppError('证书不存在', { status: 404 });
-    if (record.source === 'upload') throw new AppError('上传的证书不支持自动签发', { status: 400 });
-    if (record.source === 'path') return this.refreshFromPath(id);
     if (!record.domains.length) throw new AppError('请先填写要签发的域名', { status: 400 });
 
     this.busy.add(id);
     await this.store.update(id, { status: 'pending', lastError: '' });
     try {
       const { certificatePem, keyPem } = await issueCertificate({
-        record,
+        record: { ...record, credentials: this.resolveCredentials(record) },
         logger: this.logger,
         settings: this.settings.get(),
         onHttpChallenge: (domain, token, keyAuthorization) => this.httpChallengeHook(domain, token, keyAuthorization, record.httpPort),
@@ -312,7 +305,7 @@ class CertificateManager {
   async checkAll() {
     const settings = this.settings.get();
     if (!settings.sslEnabled) return { skipped: true };
-    const records = this.store.list().filter((record) => record.source === 'acme' && record.enabled);
+    const records = this.store.list().filter((record) => record.enabled && record.domains.length > 0);
     const results = [];
     for (const record of records) {
       const renewDays = Number(settings.sslRenewDays) || 30;

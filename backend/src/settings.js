@@ -3,16 +3,16 @@ const { readJson, writeJson, isPlainObject } = require('./util');
 const DEFAULTS = Object.freeze({
   ddnsEnabled: true,
   ddnsIntervalSeconds: 300,
+  ddnsConfirmRounds: 2,
+  // 只用国内直连接口：境外探测源在透明代理下会返回代理出口地址，而不是本机真实出口。
   ipSourcesV4: [
-    'https://4.ipw.cn',
-    'https://ipv4.icanhazip.com',
-    'https://api-ipv4.ip.sb/ip',
-    'https://ifconfig.me/ip',
+    'https://ip.3322.net',
+    'https://myip.ipip.net',
+    'https://ip.3322.org',
   ],
   ipSourcesV6: [
     'https://6.ipw.cn',
-    'https://ipv6.icanhazip.com',
-    'https://api-ipv6.ip.sb/ip',
+    'https://speed.neu6.edu.cn/getIP.php',
   ],
   ipInterface: '',
   publicIpOverride: '',
@@ -31,6 +31,24 @@ const DEFAULTS = Object.freeze({
 
 const FIELDS = new Set(Object.keys(DEFAULTS));
 
+// 旧版本的默认探测源含境外接口，透明代理下会返回代理出口地址而污染解析。
+const LEGACY_IP_SOURCES = new Set([
+  'https://4.ipw.cn',
+  'https://ipv4.icanhazip.com',
+  'https://api-ipv4.ip.sb/ip',
+  'https://ifconfig.me/ip',
+  'https://6.ipw.cn',
+  'https://ipv6.icanhazip.com',
+  'https://api-ipv6.ip.sb/ip',
+]);
+
+function isLegacyDefaultSources(list, family) {
+  if (!Array.isArray(list) || !list.length) return true;
+  const current = new Set(family === 4 ? DEFAULTS.ipSourcesV4 : DEFAULTS.ipSourcesV6);
+  // 完全等于某个历史默认组合时，视为用户没改过，直接用新默认替换。
+  return list.every((url) => LEGACY_IP_SOURCES.has(url)) && !list.some((url) => current.has(url));
+}
+
 class SettingsStore {
   constructor(dataDir) {
     this.file = `${dataDir}/settings.json`;
@@ -44,6 +62,8 @@ class SettingsStore {
       for (const key of Object.keys(DEFAULTS)) {
         if (loaded[key] !== undefined && loaded[key] !== null) merged[key] = loaded[key];
       }
+      if (isLegacyDefaultSources(merged.ipSourcesV4, 4)) merged.ipSourcesV4 = [...DEFAULTS.ipSourcesV4];
+      if (isLegacyDefaultSources(merged.ipSourcesV6, 6)) merged.ipSourcesV6 = [...DEFAULTS.ipSourcesV6];
       this.value = this.normalize(merged);
     }
     return this;

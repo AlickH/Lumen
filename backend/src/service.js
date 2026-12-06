@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { SettingsStore } = require('./settings');
+const { CredentialStore } = require('./credentials');
 const { DdnsManager } = require('./ddns/manager');
 const { CertificateManager } = require('./certificates/manager');
 const { WebProxyManager } = require('./proxy/manager');
@@ -9,8 +10,6 @@ const { FrpManager } = require('./frp/manager');
 const { listProviders } = require('./ddns/providers');
 const { detectPublicIp } = require('./ddns/ip-source');
 const { AppError } = require('./errors');
-const { fetchFromLucky, buildPlan, summarize } = require('./importer/lucky');
-const { extractCertificate } = require('./importer/zip');
 
 class LumenService {
   constructor({ env, logger }) {
@@ -18,10 +17,12 @@ class LumenService {
     this.logger = logger;
     this.dataDir = env.dataDir;
     this.settings = new SettingsStore(this.dataDir);
+    this.credentials = new CredentialStore({ dataDir: this.dataDir });
     this.certificates = new CertificateManager({
       dataDir: this.dataDir,
       logger,
       settings: this.settings,
+      credentials: this.credentials,
       onChanged: () => {
         void this.reloadProxyCertificates();
       },
@@ -31,7 +32,12 @@ class LumenService {
           .filter((rule) => rule.certificateId === certificateId)
           .map((rule) => rule.name),
     });
-    this.ddns = new DdnsManager({ dataDir: this.dataDir, logger, settings: this.settings });
+    this.ddns = new DdnsManager({
+      dataDir: this.dataDir,
+      logger,
+      settings: this.settings,
+      credentials: this.credentials,
+    });
     this.proxy = new WebProxyManager({
       dataDir: this.dataDir,
       logger,
@@ -50,8 +56,13 @@ class LumenService {
   async init() {
     await fs.mkdir(this.dataDir, { recursive: true });
     await this.settings.init();
+    await this.credentials.init();
     await this.certificates.init();
     await this.ddns.init();
+
+    // 老数据里凭据内嵌在每条任务上，抽成共享凭据，避免同一组密钥重复 N 份。
+    await this.credentials.migrateEmbedded(this.ddns.store);
+
     await this.proxy.init();
     await this.frp.init();
 
@@ -114,13 +125,17 @@ class LumenService {
     return next;
   }
 
-  async detectIp(family) {
+  // options 为空时用全局设置；传入时按指定方式试取，供「执行并预览」使用。
+  async detectIp(family, options = {}) {
     const settings = this.settings.get();
     const sources = family === 6 ? settings.ipSourcesV6 : settings.ipSourcesV4;
     return detectPublicIp({
       family: family === 6 ? 6 : 4,
+      mode: options.mode || 'sources',
       sources,
-      interfaceName: settings.ipInterface,
+      interfaceName: options.interface || settings.ipInterface,
+      command: options.command || '',
+      router: options.router,
       override: family === 6 ? '' : settings.publicIpOverride,
     });
   }
@@ -142,6 +157,7 @@ class LumenService {
       version: 1,
       exportedAt: Date.now(),
       settings: this.settings.get(),
+      credentials: this.credentials.store.list(),
       ddns: this.ddns.store.list(),
       certificates: this.certificates.store.list().map(({ certificatePem, keyPem, ...rest }) => rest),
       webRules: this.proxy.store.list(),
@@ -152,11 +168,16 @@ class LumenService {
   async importBackup(payload) {
     if (!payload || typeof payload !== 'object') throw new AppError('备份文件格式不正确', { status: 400 });
     if (payload.settings) await this.settings.update(payload.settings);
+    // 先恢复凭据，动态域名与证书都靠 credentialId 引用它。
+    if (Array.isArray(payload.credentials)) await this.credentials.store.replace(payload.credentials);
     if (Array.isArray(payload.ddns)) await this.ddns.store.replace(payload.ddns);
     if (Array.isArray(payload.webRules)) {
       await this.proxy.stop();
-      await this.proxy.store.replace(payload.webRules);
-      if (this.settings.get().webEnabled) await this.proxy.start();
+      try {
+        await this.proxy.store.replace(payload.webRules);
+      } finally {
+        if (this.settings.get().webEnabled) await this.proxy.start();
+      }
     }
     if (Array.isArray(payload.frp)) {
       await this.frp.stopAll();
@@ -167,78 +188,6 @@ class LumenService {
     this.certificates.schedule();
     return this.getStatus();
   }
-
-  // 从 Lucky 读取 → 生成迁移计划（dryRun 只回报计划，不落库）。
-  async importFromLucky({ baseUrl, username, password, dryRun = false }) {
-    const dump = await fetchFromLucky({ baseUrl, username, password });
-    const plan = buildPlan(dump);
-    const summary = summarize(plan);
-    if (dryRun) return { dryRun: true, summary, plan };
-
-    return this.applyLuckyPlan(plan);
-  }
-
-  async applyLuckyPlan(plan) {
-    const applied = { ddns: 0, certificates: 0, web: 0, subrules: 0, frp: 0 };
-    const errors = [];
-
-    for (const item of plan.ddns) {
-      if (item.action !== 'migrate') continue;
-      try { await this.ddns.create(item.payload); applied.ddns += 1; }
-      catch (error) { errors.push(`${item.source}：${error.message}`); }
-    }
-    // 证书先落库，Web 规则才能引用它。有证书包时直接导入 PEM，避免重新签发。
-    for (const item of plan.certificates) {
-      try {
-        const pem = extractCertificate(item.zipBase64);
-        if (pem) {
-          await this.certificates.create({
-            ...item.payload,
-            source: 'upload',
-            certificatePem: pem.certificatePem,
-            keyPem: pem.keyPem,
-          });
-        } else {
-          await this.certificates.create(item.payload);
-        }
-        applied.certificates += 1;
-      } catch (error) { errors.push(`${item.source}：${error.message}`); }
-    }
-    // TLS 规则必须绑定一张可用证书：按子规则域名去匹配刚导入的证书。
-    const usable = this.certificates.list().filter((item) => item.hasCertificate && item.hasKey);
-    const pickCertificate = (rule) => {
-      if (!rule.tls) return '';
-      const hosts = rule.subrules.flatMap((sub) => sub.domains);
-      const matched = usable.find((cert) =>
-        hosts.some((host) => cert.domains.some((domain) => {
-          const bare = domain.replace(/^\*\./, '');
-          return host === bare || host.endsWith(`.${bare}`);
-        })),
-      );
-      return (matched || usable[0])?.id || '';
-    };
-
-    for (const item of plan.web) {
-      try {
-        const certificateId = pickCertificate(item.payload);
-        if (item.payload.tls && !certificateId) {
-          errors.push(`${item.source}：没有可用证书，已跳过 TLS 规则`);
-          continue;
-        }
-        await this.proxy.create({ ...item.payload, certificateId });
-        applied.web += 1;
-        applied.subrules += item.subruleCount || 0;
-      } catch (error) { errors.push(`${item.source}：${error.message}`); }
-    }
-    for (const item of plan.frp) {
-      try { await this.frp.create(item.payload); applied.frp += 1; }
-      catch (error) { errors.push(`${item.source}：${error.message}`); }
-    }
-
-    if (this.settings.get().webEnabled) await this.proxy.start();
-    return { dryRun: false, summary: summarize(plan), applied, errors, status: await this.getStatus() };
-  }
-
   async shutdown() {
     this.ddns.stop();
     this.certificates.stop();

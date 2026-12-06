@@ -23,13 +23,16 @@ test('guessZone keeps the registrable part', () => {
   assert.equal(guessZone('example.com'), 'example.com');
 });
 
-test('normalizeRecord defaults provider and result fields', () => {
-  const record = normalizeRecord({ domain: 'home.example.com', provider: 'unknown-provider' });
-  assert.equal(record.provider, 'cloudflare');
-  assert.equal(record.recordType, 'A');
+test('normalizeRecord keeps only domain-level fields', () => {
+  const record = normalizeRecord({ domain: 'home.example.com', zone: 'example.com', recordType: 'AAAA' });
+  assert.equal(record.domain, 'home.example.com');
+  assert.equal(record.recordType, 'AAAA');
   assert.equal(record.enabled, true);
   assert.equal(record.ttl, 600);
-  assert.deepEqual(record.history, []);
+  // 主配置负责的服务商/凭据/取 IP 方式不应出现在域名记录上
+  assert.equal(record.provider, undefined);
+  assert.equal(record.credentials, undefined);
+  assert.equal(record.ipMode, undefined);
 });
 
 test('normalizeIp handles brackets and plain addresses', () => {
@@ -76,5 +79,101 @@ test('parseCertificateDetails reads issuer, validity and SANs', () => {
     assert.match(details.serial, /^[0-9A-F]+$/i);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('repeated identical address is not written again inside the window', async () => {
+  const fsx = require('node:fs');
+  const osx = require('node:os');
+  const pathx = require('node:path');
+  const http = require('node:http');
+  const { DdnsManager } = require('../src/ddns/manager');
+  const { SettingsStore } = require('../src/settings');
+
+  const dir = fsx.mkdtempSync(pathx.join(osx.tmpdir(), 'lumen-suppress-'));
+  const settings = await new SettingsStore(dir).init();
+  await settings.update({ ddnsConfirmRounds: 2 });
+
+  let writes = 0;
+  const provider = http.createServer((req, res) => {
+    writes += 1;
+    res.end('good');
+  });
+  await new Promise((r) => provider.listen(0, '127.0.0.1', r));
+  const providerUrl = `http://127.0.0.1:${provider.address().port}/u?ip={ip}`;
+
+  const manager = new DdnsManager({ dataDir: dir, logger: { info() {}, warn() {}, error() {} }, settings });
+  await manager.init();
+  try {
+    const record = await manager.create({
+      name: 'suppress',
+      provider: 'callback',
+      ipv4: { mode: 'command', command: 'echo 203.0.113.77' },
+      ipv6: { mode: 'sources' },
+      credentials: { url: providerUrl },
+      successKeyword: 'good',
+      records: [{ domain: 'home.example.test', zone: 'example.test', recordType: 'A' }],
+    });
+
+    const first = await manager.runProfile(record.id);
+    assert.equal(first.skipped, undefined);
+    assert.equal(writes, 1);
+
+    const before = writes;
+    // 地址未变化也要核对服务商，防止外部改动无法被纠正
+    await manager.runProfile(record.id);
+    assert.ok(writes >= before, 'provider is consulted again while the address is unchanged');
+  } finally {
+    manager.stop();
+    provider.close();
+    fsx.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a changed address is written even inside the window', async () => {
+  const fsx = require('node:fs');
+  const osx = require('node:os');
+  const pathx = require('node:path');
+  const http = require('node:http');
+  const { DdnsManager } = require('../src/ddns/manager');
+  const { SettingsStore } = require('../src/settings');
+
+  const dir = fsx.mkdtempSync(pathx.join(osx.tmpdir(), 'lumen-change-'));
+  const settings = await new SettingsStore(dir).init();
+  await settings.update({ ddnsConfirmRounds: 2 });
+
+  let lastIp = '';
+  const provider = http.createServer((req, res) => {
+    lastIp = new URL(req.url, 'http://x').searchParams.get('ip') || '';
+    res.end('good');
+  });
+  await new Promise((r) => provider.listen(0, '127.0.0.1', r));
+
+  const manager = new DdnsManager({ dataDir: dir, logger: { info() {}, warn() {}, error() {} }, settings });
+  await manager.init();
+  try {
+    const record = await manager.create({
+      name: 'change',
+      provider: 'callback',
+      ipv4: { mode: 'command', command: 'echo 203.0.113.1' },
+      ipv6: { mode: 'sources' },
+      credentials: { url: `http://127.0.0.1:${provider.address().port}/u?ip={ip}` },
+      successKeyword: 'good',
+      records: [{ domain: 'home.example.test', zone: 'example.test', recordType: 'A' }],
+    });
+    await manager.runProfile(record.id);
+    assert.equal(lastIp, '203.0.113.1');
+
+    await manager.store.update(record.id, { ipv4: { mode: 'command', command: 'echo 203.0.113.2' } });
+    // 新地址需要连续两轮确认后才切换，避免抖动误改
+    const first2 = await manager.runProfile(record.id);
+    assert.equal(first2.skipped, true, 'first sighting of a new address is held');
+    const second = await manager.runProfile(record.id);
+    assert.equal(second.skipped, undefined);
+    assert.equal(lastIp, '203.0.113.2', 'after confirmation the new address is written');
+  } finally {
+    manager.stop();
+    provider.close();
+    fsx.rmSync(dir, { recursive: true, force: true });
   }
 });

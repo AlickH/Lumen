@@ -40,6 +40,11 @@ function partition(table) {
   const childArrays = [];
   for (const [key, value] of Object.entries(table)) {
     if (!isPresent(value)) continue;
+    // { set: {...} } 这类只含 set 的表，摊平成 set 表，避免生成空的父表。
+    if (isTable(value) && Object.keys(value).length === 1 && isTable(value.set)) {
+      childTables.push([`${key}.set`, value.set]);
+      continue;
+    }
     if (isTableArray(value)) childArrays.push([key, value]);
     else if (isTable(value)) childTables.push([key, value]);
     else scalars.push(`${key} = ${tomlValue(value)}`);
@@ -69,23 +74,50 @@ function dumpToml(root) {
 }
 
 function createFrpToml(config, { adminPort, adminUser, adminPassword, logFile, includeAdmin = true }) {
+  const source = config.transport || {};
+  const sourceTls = source.tls || {};
   const root = {
+    clientID: config.clientId || undefined,
     serverAddr: config.serverAddr,
     serverPort: Number(config.serverPort) || 7000,
-    loginFailExit: false,
+    loginFailExit: config.loginFailExit !== false,
     user: config.user || undefined,
+    natHoleStunServer: config.natHoleStunServer || undefined,
     auth: config.token ? { method: 'token', token: config.token } : undefined,
     transport: {
       protocol: config.protocol || 'tcp',
-      poolCount: Number(config.poolCount) || undefined,
+      poolCount: Number(source.poolCount ?? config.poolCount) || undefined,
+      tcpMux: source.tcpMux === false ? false : undefined,
+      tcpMuxKeepaliveInterval: Number(source.tcpMuxKeepaliveInterval) || undefined,
+      connectServerLocalIP: source.connectServerLocalIP || undefined,
+      dialServerTimeout: Number(source.dialServerTimeout) || undefined,
+      dialServerKeepalive: Number(source.dialServerKeepalive) || undefined,
+      heartbeatInterval: Number(source.heartbeatInterval) || undefined,
+      heartbeatTimeout: Number(source.heartbeatTimeout) || undefined,
+      quic: config.protocol === 'quic'
+        ? {
+            keepalivePeriod: Number(source.quic?.keepalivePeriod) || undefined,
+            maxIdleTimeout: Number(source.quic?.maxIdleTimeout) || undefined,
+            maxIncomingStreams: Number(source.quic?.maxIncomingStreams) || undefined,
+          }
+        : undefined,
       tls: {
-        enable: Boolean(config.tls),
-        serverName: config.tlsServerName || undefined,
-        ...(config.tlsTrustedCaFile ? { trustedCaFile: config.tlsTrustedCaFile } : {}),
+        enable: sourceTls.enable !== false,
+        serverName: sourceTls.serverName || undefined,
+        certFile: sourceTls.certFile || undefined,
+        keyFile: sourceTls.keyFile || undefined,
+        trustedCaFile: sourceTls.trustedCaFile || undefined,
+        useSystemCa: sourceTls.useSystemCa || undefined,
+        disableCustomTLSFirstByte: sourceTls.disableCustomTLSFirstByte || undefined,
       },
       ...(config.proxyUrl ? { proxyURL: config.proxyUrl } : {}),
     },
-    log: { to: 'console', level: config.logLevel || 'info' },
+    log: {
+      to: 'console',
+      level: config.logLevel || 'info',
+      maxDays: Number(config.log?.maxDays) || undefined,
+      disablePrintColor: config.log?.disablePrintColor || undefined,
+    },
     webServer: includeAdmin
       ? {
           addr: '127.0.0.1',
@@ -104,6 +136,59 @@ function createFrpToml(config, { adminPort, adminUser, adminPassword, logFile, i
   return dumpToml(root);
 }
 
+// metadatas 写成直接键值；请求/响应头需要 set 子表。
+function flatObject(items) {
+  if (!Array.isArray(items) || !items.length) return undefined;
+  const map = {};
+  for (const item of items) {
+    if (item?.name) map[item.name] = item.value ?? '';
+  }
+  return Object.keys(map).length ? map : undefined;
+}
+
+function headerObject(items) {
+  if (!Array.isArray(items) || !items.length) return undefined;
+  const set = {};
+  for (const item of items) {
+    if (item?.name) set[item.name] = item.value ?? '';
+  }
+  return Object.keys(set).length ? { set } : undefined;
+}
+
+// 只有 set 子表的表，直接展开成 set 表，避免出现空的父表。
+function flattenSet(table) {
+  if (!table) return undefined;
+  if (Object.keys(table).length === 1 && table.set) return table.set;
+  return table;
+}
+
+function healthCheckTable(check) {
+  if (!check || !check.type) return undefined;
+  return {
+    type: check.type,
+    timeoutSeconds: Number(check.timeoutSeconds) || undefined,
+    maxFailed: Number(check.maxFailed) || undefined,
+    intervalSeconds: Number(check.intervalSeconds) || undefined,
+    path: check.type === 'http' ? (check.path || '/') : undefined,
+    httpHeaders: check.type === 'http' && check.httpHeaders?.length
+      ? check.httpHeaders.map((item) => ({ name: item.name, value: item.value }))
+      : undefined,
+  };
+}
+
+// 各代理类型共用的附加配置：负载均衡、健康检查、头部改写、元数据。
+function proxyExtras(proxy) {
+  return {
+    loadBalancer: proxy.loadBalancerGroup
+      ? { group: proxy.loadBalancerGroup, groupKey: proxy.loadBalancerGroupKey || undefined }
+      : undefined,
+    healthCheck: healthCheckTable(proxy.healthCheck),
+    requestHeaders: headerObject(proxy.requestHeaders),
+    responseHeaders: headerObject(proxy.responseHeaders),
+    metadatas: flatObject(proxy.metadatas),
+  };
+}
+
 function buildProxy(proxy) {
   const base = {
     name: proxy.name,
@@ -112,7 +197,9 @@ function buildProxy(proxy) {
       useEncryption: Boolean(proxy.useEncryption),
       useCompression: Boolean(proxy.useCompression),
       bandwidthLimit: proxy.bandwidthLimit || undefined,
+      bandwidthLimitMode: proxy.bandwidthLimit ? (proxy.bandwidthLimitMode || 'client') : undefined,
     },
+    ...proxyExtras(proxy),
   };
   if (proxy.type === 'tcp' || proxy.type === 'udp') {
     return {

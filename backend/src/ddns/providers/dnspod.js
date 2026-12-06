@@ -104,6 +104,8 @@ module.exports = {
     { key: 'token', label: 'Token', type: 'password', required: true },
   ],
   supportsProxied: false,
+  // DNSPod 要求 TTL ≥ 600。
+  minTtl: 600,
   async sync(record, changes) {
     const results = [];
     for (const change of changes) results.push(await syncRecord(record, change));

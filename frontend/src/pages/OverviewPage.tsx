@@ -141,7 +141,7 @@ export function OverviewPage() {
               className="justify-start"
               loading={busy === 'web'}
               icon={<Network className="h-3.5 w-3.5" />}
-              onClick={() => { void run('web', () => api.patch('settings', { webEnabled: status?.settings.webEnabled ?? true }), t('web.reloaded')); }}
+              onClick={() => { void run('web', () => api.post('web/reload'), t('web.reloaded')); }}
             >
               {t('overview.quickWeb')}
             </Button>

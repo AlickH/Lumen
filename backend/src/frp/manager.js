@@ -30,7 +30,21 @@ function normalizeProxy(input) {
     useEncryption: Boolean(input.useEncryption),
     useCompression: Boolean(input.useCompression),
     bandwidthLimit: cleanText(input.bandwidthLimit, 32),
+    bandwidthLimitMode: input.bandwidthLimitMode === 'server' ? 'server' : 'client',
+    loadBalancerGroup: cleanText(input.loadBalancerGroup, 60),
+    loadBalancerGroupKey: cleanText(input.loadBalancerGroupKey, 120),
+    healthCheck: normalizeHealthCheck(input.healthCheck),
+    requestHeaders: normalizeHeaderList(input.requestHeaders),
+    responseHeaders: normalizeHeaderList(input.responseHeaders),
+    metadatas: normalizeHeaderList(input.metadatas),
   };
+}
+
+function normalizeHeaderList(items) {
+  if (!Array.isArray(items)) return [];
+  return items
+    .map((item) => ({ name: cleanText(item?.name, 100), value: cleanText(item?.value, 200) }))
+    .filter((item) => item.name);
 }
 
 function normalizeVisitor(input) {
@@ -55,6 +69,50 @@ function randomIdProxy() {
   return `frp_${randomBytes(6).toString('hex')}`;
 }
 
+function normalizeTransport(input) {
+  const source = input && typeof input === 'object' ? input : {};
+  return {
+    poolCount: Number(source.poolCount) || 0,
+    tcpMux: source.tcpMux !== false,
+    tcpMuxKeepaliveInterval: Number(source.tcpMuxKeepaliveInterval) || 30,
+    connectServerLocalIP: cleanText(source.connectServerLocalIP, 60),
+    dialServerTimeout: Number(source.dialServerTimeout) || 10,
+    dialServerKeepalive: Number(source.dialServerKeepalive) || 7200,
+    heartbeatInterval: Number(source.heartbeatInterval) || 30,
+    heartbeatTimeout: Number(source.heartbeatTimeout) || 90,
+    quic: {
+      keepalivePeriod: Number(source.quic?.keepalivePeriod) || 10,
+      maxIdleTimeout: Number(source.quic?.maxIdleTimeout) || 30,
+      maxIncomingStreams: Number(source.quic?.maxIncomingStreams) || 100000,
+    },
+    tls: {
+      enable: source.tls?.enable !== false,
+      certFile: cleanText(source.tls?.certFile, 400),
+      keyFile: cleanText(source.tls?.keyFile, 400),
+      trustedCaFile: cleanText(source.tls?.trustedCaFile, 400),
+      serverName: cleanText(source.tls?.serverName, 253),
+      useSystemCa: Boolean(source.tls?.useSystemCa),
+      disableCustomTLSFirstByte: Boolean(source.tls?.disableCustomTLSFirstByte),
+    },
+  };
+}
+
+function normalizeHealthCheck(input) {
+  const source = input && typeof input === 'object' ? input : {};
+  return {
+    type: ['tcp', 'http'].includes(source.type) ? source.type : '',
+    timeoutSeconds: Number(source.timeoutSeconds) || 3,
+    maxFailed: Number(source.maxFailed) || 3,
+    intervalSeconds: Number(source.intervalSeconds) || 10,
+    path: cleanText(source.path, 200),
+    httpHeaders: Array.isArray(source.httpHeaders)
+      ? source.httpHeaders
+        .map((item) => ({ name: cleanText(item?.name, 100), value: cleanText(item?.value, 200) }))
+        .filter((item) => item.name)
+      : [],
+  };
+}
+
 function normalizeInstance(input) {
   const proxies = Array.isArray(input.proxies) ? input.proxies.map(normalizeProxy) : [];
   const visitors = Array.isArray(input.visitors) ? input.visitors.map(normalizeVisitor) : [];
@@ -68,15 +126,19 @@ function normalizeInstance(input) {
     user: cleanText(input.user, 60),
     token: cleanText(input.token, 200),
     protocol: ['tcp', 'kcp', 'quic', 'websocket', 'wss'].includes(input.protocol) ? input.protocol : 'tcp',
-    tls: input.tls !== false,
-    tlsServerName: cleanText(input.tlsServerName, 253),
-    tlsTrustedCaFile: cleanText(input.tlsTrustedCaFile, 400),
     proxyUrl: cleanText(input.proxyUrl, 200),
-    poolCount: Number(input.poolCount) || 0,
     logLevel: ['trace', 'debug', 'info', 'warn', 'error'].includes(input.logLevel) ? input.logLevel : 'info',
     adminPort: Number(input.adminPort) || 0,
     adminUser: cleanText(input.adminUser, 60) || 'lumen',
     adminPassword: cleanText(input.adminPassword, 120) || randomBytes(8).toString('hex'),
+    clientId: cleanText(input.clientId, 100),
+    loginFailExit: input.loginFailExit !== false,
+    natHoleStunServer: cleanText(input.natHoleStunServer, 200) || 'stun.easyvoip.com:3478',
+    transport: normalizeTransport(input.transport),
+    log: {
+      maxDays: Number(input.log?.maxDays) || 3,
+      disablePrintColor: Boolean(input.log?.disablePrintColor),
+    },
     proxies,
     visitors,
     status: ['stopped', 'starting', 'running', 'error'].includes(input.status) ? input.status : 'stopped',
@@ -176,6 +238,10 @@ class FrpManager {
     const runtime = this.runtimeFor(id);
     const wasRunning = Boolean(runtime.child && runtime.child.exitCode === null);
     const updated = await this.store.update(id, merged);
+    if (!updated.enabled) {
+      if (wasRunning) await this.stop(id);
+      return this.getPublic(id);
+    }
     if (!wasRunning) return this.getPublic(id);
 
     if (!this.connectionChanged(current, updated)) {
@@ -191,12 +257,11 @@ class FrpManager {
     return this.getPublic(id);
   }
 
+  // 只有连接相关参数的改动才需要重启 frpc；代理增删由热重载处理。
   connectionChanged(before, after) {
-    const keys = [
-      'serverAddr', 'serverPort', 'user', 'token', 'protocol', 'tls',
-      'tlsServerName', 'tlsTrustedCaFile', 'proxyUrl', 'poolCount', 'logLevel', 'enabled',
-    ];
-    return keys.some((key) => before[key] !== after[key]);
+    const keys = ['serverAddr', 'serverPort', 'user', 'token', 'protocol', 'proxyUrl', 'enabled'];
+    if (keys.some((key) => before[key] !== after[key])) return true;
+    return JSON.stringify(before.transport || {}) !== JSON.stringify(after.transport || {});
   }
 
   async addProxy(id, payload) {

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Switch } from './ui';
 
 export function TextInput({
@@ -12,6 +12,8 @@ export function TextInput({
   textarea,
   rows = 3,
   disabled,
+  onFocus,
+  onBlur,
 }: {
   label: string;
   value: string;
@@ -23,6 +25,8 @@ export function TextInput({
   textarea?: boolean;
   rows?: number;
   disabled?: boolean;
+  onFocus?: () => void;
+  onBlur?: () => void;
 }) {
   return (
     <label className="block min-w-0">
@@ -34,6 +38,8 @@ export function TextInput({
           placeholder={placeholder}
           rows={rows}
           disabled={disabled}
+          onFocus={onFocus}
+          onBlur={onBlur}
           spellCheck={false}
           className={`focus-ring w-full resize-y rounded-lg border border-line/12 bg-surface2/60 px-2.5 py-1.5 text-[12px] text-ink placeholder:text-muted/50 disabled:opacity-60 ${mono ? 'mono' : ''}`}
         />
@@ -44,11 +50,72 @@ export function TextInput({
           onChange={(event) => onChange(event.target.value)}
           placeholder={placeholder}
           disabled={disabled}
+          onFocus={onFocus}
+          onBlur={onBlur}
           className={`focus-ring h-9 w-full rounded-lg border border-line/12 bg-surface2/60 px-2.5 text-[12px] text-ink placeholder:text-muted/50 disabled:opacity-60 ${mono ? 'mono' : ''}`}
         />
       )}
       {hint ? <span className="mt-1 block text-[10px] leading-relaxed text-muted/70">{hint}</span> : null}
     </label>
+  );
+}
+
+// 列表字段在编辑期间保留原始文本，否则「逗号/换行刚输入就被过滤掉」会让第二项永远录不进去。
+export function ListInput<T>({
+  label,
+  value,
+  parse,
+  format,
+  onChange,
+  placeholder,
+  hint,
+  textarea,
+  rows,
+  mono,
+}: {
+  label: string;
+  value: T[];
+  parse: (text: string) => T[];
+  format: (value: T[]) => string;
+  onChange: (value: T[]) => void;
+  placeholder?: string;
+  hint?: ReactNode;
+  textarea?: boolean;
+  rows?: number;
+  mono?: boolean;
+}) {
+  const formatRef = useRef(format);
+  formatRef.current = format;
+  const [text, setText] = useState(() => format(value));
+  const editing = useRef(false);
+
+  useEffect(() => {
+    if (!editing.current) setText(formatRef.current(value));
+  }, [value]);
+
+  return (
+    <TextInput
+      label={label}
+      value={text}
+      onChange={(raw) => {
+        setText(raw);
+        onChange(parse(raw));
+      }}
+      onFocus={() => {
+        editing.current = true;
+      }}
+      onBlur={() => {
+        editing.current = false;
+        const parsed = parse(text);
+        setText(format(parsed));
+        onChange(parsed);
+      }}
+      placeholder={placeholder}
+      hint={hint}
+      textarea={textarea}
+      rows={rows}
+      mono={mono}
+    />
   );
 }
 

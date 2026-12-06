@@ -6,7 +6,7 @@ function tokenOf(record) {
   return token;
 }
 
-async function dynv6Request(token, path, method) {
+async function dynv6Request(token, path, method, body) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
@@ -15,7 +15,9 @@ async function dynv6Request(token, path, method) {
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: 'application/json',
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
       },
+      body: body === undefined ? undefined : JSON.stringify(body),
       signal: controller.signal,
     });
     const text = await response.text();
@@ -52,29 +54,12 @@ async function syncRecord(record, change) {
   if (existing && existing.data === change.ip) {
     return { type: change.type, changed: false, action: 'unchanged' };
   }
+  const payload = { name: hostname, type, data: change.ip, priority: 0, ttl: record.ttl || 60 };
   if (existing) {
-    await dynv6Request(token, `/zones/${zone.id}/records/${existing.id}`, 'PATCH');
+    await dynv6Request(token, `/zones/${zone.id}/records/${existing.id}`, 'PATCH', payload);
     return { type: change.type, changed: true, action: 'updated' };
   }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
-  try {
-    const response = await fetch(`https://dynv6.com/api/v2/zones/${zone.id}/records`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ name: hostname, type, data: change.ip, priority: 0, ttl: record.ttl || 60 }),
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      const text = await response.text();
-      throw new AppError(`dynv6 创建记录失败：HTTP ${response.status} ${text.slice(0, 200)}`, { status: 502 });
-    }
-  } finally {
-    clearTimeout(timer);
-  }
+  await dynv6Request(token, `/zones/${zone.id}/records`, 'POST', payload);
   return { type: change.type, changed: true, action: 'created' };
 }
 
@@ -93,6 +78,7 @@ module.exports = {
   label: 'dynv6',
   credentialFields: [{ key: 'token', label: 'HTTP Token', type: 'password', required: true }],
   supportsProxied: false,
+  minTtl: 60,
   async sync(record, changes) {
     const results = [];
     for (const change of changes) results.push(await syncRecord(record, change));

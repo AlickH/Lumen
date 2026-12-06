@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button, Modal, Segmented } from './ui';
-import { TextInput, ToggleRow } from './form';
+import { ListInput, TextInput, ToggleRow } from './form';
+import { joinComma, splitComma } from '../lib/format';
 import { api } from '../lib/api';
 import { useToast } from '../context/ToastContext';
 import { useI18n } from '../context/I18nContext';
@@ -79,10 +80,12 @@ export function SubruleEditor({
         <div className="space-y-3">
           <div className="grid gap-3 sm:grid-cols-2">
             <TextInput label={t('web.subName')} value={draft.name} onChange={(value) => setDraft({ ...draft, name: value })} placeholder="fnos" />
-            <TextInput
+            <ListInput
               label={t('web.domains')}
-              value={draft.domains.join(', ')}
-              onChange={(value) => setDraft({ ...draft, domains: value.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean) })}
+              value={draft.domains}
+              parse={(text) => splitComma(text).map((item) => item.toLowerCase())}
+              format={joinComma}
+              onChange={(domains) => setDraft({ ...draft, domains })}
               placeholder="fnos.example.com, fn.example.com"
               hint={t('web.domainsHint')}
               mono

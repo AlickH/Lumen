@@ -86,25 +86,63 @@ function createApp({ env, service, logger }) {
     const family = req.query.family === '6' || req.query.family === 6 ? 6 : 4;
     res.json(await service.detectIp(family));
   }));
+  // 用指定方式试取一次地址，不落库、不改 DNS。
+  api.post('/ip/detect', asyncRoute(async (req, res) => {
+    const body = req.body || {};
+    const family = body.family === 6 ? 6 : 4;
+    res.json(await service.detectIp(family, body));
+  }));
 
-  api.get('/ddns', (req, res) => res.json({ records: service.ddns.list() }));
+  api.get('/credentials', (req, res) => res.json({ credentials: service.credentials.list() }));
+  api.post('/credentials', asyncRoute(async (req, res) => {
+    res.status(201).json({ credential: await service.credentials.create(req.body || {}) });
+  }));
+  api.patch('/credentials/:id', asyncRoute(async (req, res) => {
+    const credential = await service.credentials.update(req.params.id, req.body || {});
+    if (!credential) return res.status(404).json({ error: '凭据不存在' });
+    res.json({ credential });
+  }));
+  api.delete('/credentials/:id', asyncRoute(async (req, res) => {
+    const used = [
+      ...service.ddns.list().filter((item) => item.credentialId === req.params.id).map((item) => item.domain),
+      ...service.certificates.list().filter((item) => item.credentialId === req.params.id).map((item) => item.name),
+    ];
+    if (used.length) {
+      return res.status(409).json({ error: `凭据正在被使用：${used.slice(0, 5).join('、')}`, code: 'conflict' });
+    }
+    const removed = await service.credentials.remove(req.params.id);
+    if (!removed) return res.status(404).json({ error: '凭据不存在' });
+    res.json({ ok: true, credentials: service.credentials.list() });
+  }));
+
+  api.get('/ddns', (req, res) => res.json({ profiles: service.ddns.list() }));
   api.get('/ddns/providers', (req, res) => res.json({ providers: service.listDdnsProviders() }));
   api.post('/ddns', asyncRoute(async (req, res) => {
-    res.status(201).json({ record: await service.ddns.create(req.body || {}) });
+    res.status(201).json({ profile: await service.ddns.create(req.body || {}) });
   }));
   api.patch('/ddns/:id', asyncRoute(async (req, res) => {
-    const record = await service.ddns.update(req.params.id, req.body || {});
-    if (!record) return res.status(404).json({ error: '动态域名任务不存在' });
-    res.json({ record });
+    const profile = await service.ddns.update(req.params.id, req.body || {});
+    if (!profile) return res.status(404).json({ error: '动态域名配置不存在' });
+    res.json({ profile });
   }));
   api.delete('/ddns/:id', asyncRoute(async (req, res) => {
     const removed = await service.ddns.remove(req.params.id);
-    if (!removed) return res.status(404).json({ error: '动态域名任务不存在' });
-    res.json({ ok: true, records: service.ddns.list() });
+    if (!removed) return res.status(404).json({ error: '动态域名配置不存在' });
+    res.json({ ok: true, profiles: service.ddns.list() });
   }));
   api.post('/ddns/:id/sync', asyncRoute(async (req, res) => {
     res.json(await service.ddns.runOne(req.params.id));
   }));
+  api.post('/ddns/:id/records', asyncRoute(async (req, res) => {
+    res.status(201).json({ profile: await service.ddns.addRecord(req.params.id, req.body || {}) });
+  }));
+  api.patch('/ddns/:id/records/:recordId', asyncRoute(async (req, res) => {
+    res.json({ profile: await service.ddns.updateRecord(req.params.id, req.params.recordId, req.body || {}) });
+  }));
+  api.delete('/ddns/:id/records/:recordId', asyncRoute(async (req, res) => {
+    res.json({ profile: await service.ddns.removeRecord(req.params.id, req.params.recordId) });
+  }));
+
   api.post('/ddns/run', asyncRoute(async (req, res) => {
     res.json(await service.ddns.runAll('manual'));
   }));
@@ -128,9 +166,6 @@ function createApp({ env, service, logger }) {
   }));
   api.post('/certificates/check', asyncRoute(async (req, res) => {
     res.json(await service.certificates.checkAll());
-  }));
-  api.post('/certificates/:id/refresh', asyncRoute(async (req, res) => {
-    res.json({ certificate: await service.certificates.refreshFromPath(req.params.id) });
   }));
   api.get('/certificates/:id/download', asyncRoute(async (req, res) => {
     const record = service.certificates.get(req.params.id);
@@ -158,6 +193,10 @@ function createApp({ env, service, logger }) {
     res.json({ ok: true, rules: service.proxy.list() });
   }));
 
+  api.post('/web/reload', asyncRoute(async (req, res) => {
+    res.json({ stats: await service.proxy.reload() });
+  }));
+
   api.post('/web/:id/subrules', asyncRoute(async (req, res) => {
     res.status(201).json({ rule: await service.proxy.addSubrule(req.params.id, req.body || {}) });
   }));
@@ -166,10 +205,6 @@ function createApp({ env, service, logger }) {
   }));
   api.delete('/web/:id/subrules/:subId', asyncRoute(async (req, res) => {
     res.json({ rule: await service.proxy.removeSubrule(req.params.id, req.params.subId) });
-  }));
-
-  api.post('/import/lucky', asyncRoute(async (req, res) => {
-    res.json(await service.importFromLucky(req.body || {}));
   }));
 
   api.get('/frp', asyncRoute(async (req, res) => {

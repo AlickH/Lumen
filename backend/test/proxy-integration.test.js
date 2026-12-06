@@ -243,3 +243,67 @@ test('default subrule catches unmatched hosts', async () => {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('websocket upgrades honour the subrule basic auth', async () => {
+  const net = require('node:net');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumen-ws-'));
+  const logger = { info() {}, warn() {}, error() {}, debug() {} };
+  const settings = await new SettingsStore(dataDir).init();
+  const certificates = { readPemById: async () => null };
+  const manager = new WebProxyManager({ dataDir, logger, settings, certificates });
+  await manager.init();
+
+  const backend = await startBackend();
+  const listenPort = await freePort();
+  await manager.create({
+    name: 'ws',
+    port: listenPort,
+    listenHost: '127.0.0.1',
+    subrules: [{
+      name: 'secure',
+      domains: ['secure.test'],
+      target: `http://127.0.0.1:${backend.address().port}`,
+      basicAuth: 'user:secret',
+    }],
+  });
+
+  const upgradeStatus = (authorization) => new Promise((resolve, reject) => {
+    const socket = net.connect(listenPort, '127.0.0.1');
+    let text = '';
+    const timer = setTimeout(() => { socket.destroy(); resolve(text.split('\r\n')[0] || ''); }, 2000);
+    socket.on('connect', () => {
+      socket.write([
+        'GET / HTTP/1.1',
+        'Host: secure.test',
+        'Connection: Upgrade',
+        'Upgrade: websocket',
+        'Sec-WebSocket-Version: 13',
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+        ...(authorization ? [`Authorization: ${authorization}`] : []),
+        '',
+        '',
+      ].join('\r\n'));
+    });
+    socket.on('data', (chunk) => {
+      text += chunk.toString();
+      if (text.includes('\r\n\r\n')) {
+        clearTimeout(timer);
+        socket.destroy();
+        resolve(text.split('\r\n')[0]);
+      }
+    });
+    socket.on('error', reject);
+  });
+
+  try {
+    assert.equal(await upgradeStatus(), 'HTTP/1.1 401 Unauthorized');
+    assert.equal(
+      await upgradeStatus(`Basic ${Buffer.from('user:secret').toString('base64')}`),
+      'HTTP/1.1 200 OK',
+    );
+  } finally {
+    await manager.stop();
+    backend.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

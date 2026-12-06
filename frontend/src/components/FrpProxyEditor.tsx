@@ -1,11 +1,31 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { Button, ConfirmDialog, Modal, StatusDot } from './ui';
-import { SelectInput, TextInput, ToggleRow } from './form';
+import { ListInput, SelectInput, TextInput, ToggleRow } from './form';
+import { joinComma, splitComma } from '../lib/format';
 import { api } from '../lib/api';
 import { useI18n } from '../context/I18nContext';
 import { useToast } from '../context/ToastContext';
-import type { FrpInstance, FrpProxy, FrpProxyType, FrpVisitor } from '../types';
+import type { FrpInstance, FrpNamedValue, FrpProxy, FrpProxyType, FrpVisitor } from '../types';
+
+function pairsToText(items: FrpNamedValue[] | undefined): string {
+  if (!items?.length) return '';
+  return items.map((item) => `${item.name}=${item.value}`).join('\n');
+}
+
+function textToPairs(text: string): FrpNamedValue[] {
+  return text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const index = line.indexOf('=');
+      return index === -1
+        ? { name: line, value: '' }
+        : { name: line.slice(0, index).trim(), value: line.slice(index + 1).trim() };
+    })
+    .filter((item) => item.name);
+}
 
 const PROXY_TYPES: FrpProxyType[] = ['tcp', 'udp', 'http', 'https', 'tcpmux', 'stcp', 'xtcp', 'sudp'];
 const VISITOR_TYPES: FrpVisitor['type'][] = ['stcp', 'xtcp', 'sudp'];
@@ -30,6 +50,13 @@ export function emptyProxy(): FrpProxy {
     useEncryption: false,
     useCompression: false,
     bandwidthLimit: '',
+    bandwidthLimitMode: 'client',
+    loadBalancerGroup: '',
+    loadBalancerGroupKey: '',
+    healthCheck: { type: '', timeoutSeconds: 3, maxFailed: 3, intervalSeconds: 10, path: '', httpHeaders: [] },
+    requestHeaders: [],
+    responseHeaders: [],
+    metadatas: [],
   };
 }
 
@@ -257,9 +284,11 @@ export function FrpProxyGroup({
               ) : null}
               {['http', 'https', 'tcpmux'].includes(proxyDraft.data.type) ? (
                 <>
-                  <TextInput label={t('frp.customDomains')} mono hint={t('frp.customDomainsHint')}
-                    value={proxyDraft.data.customDomains.join(', ')}
-                    onChange={(value) => setProxyDraft({ ...proxyDraft, data: { ...proxyDraft.data, customDomains: value.split(',').map((item) => item.trim()).filter(Boolean) } })} />
+                  <ListInput label={t('frp.customDomains')} mono hint={t('frp.customDomainsHint')}
+                    value={proxyDraft.data.customDomains}
+                    parse={splitComma}
+                    format={joinComma}
+                    onChange={(customDomains) => setProxyDraft({ ...proxyDraft, data: { ...proxyDraft.data, customDomains } })} />
                   <TextInput label={t('frp.subdomain')} mono value={proxyDraft.data.subdomain}
                     onChange={(value) => setProxyDraft({ ...proxyDraft, data: { ...proxyDraft.data, subdomain: value } })} />
                   <TextInput label={t('frp.httpUser')} value={proxyDraft.data.httpUser}
@@ -274,10 +303,88 @@ export function FrpProxyGroup({
                 <>
                   <TextInput label={t('frp.secretKey')} type="password" value={proxyDraft.data.secretKey}
                     onChange={(value) => setProxyDraft({ ...proxyDraft, data: { ...proxyDraft.data, secretKey: value } })} />
-                  <TextInput label={t('frp.allowUsers')} mono value={proxyDraft.data.allowUsers.join(', ')}
-                    onChange={(value) => setProxyDraft({ ...proxyDraft, data: { ...proxyDraft.data, allowUsers: value.split(',').map((item) => item.trim()).filter(Boolean) } })} />
+                  <ListInput label={t('frp.allowUsers')} mono
+                    value={proxyDraft.data.allowUsers}
+                    parse={splitComma}
+                    format={joinComma}
+                    onChange={(allowUsers) => setProxyDraft({ ...proxyDraft, data: { ...proxyDraft.data, allowUsers } })} />
                 </>
               ) : null}
+            </div>
+            {['http', 'https', 'tcpmux'].includes(proxyDraft.data.type) ? (
+              <div className="grid gap-2 sm:grid-cols-2">
+                <ListInput
+                  label={t('frp.requestHeaders')}
+                  value={proxyDraft.data.requestHeaders}
+                  parse={textToPairs}
+                  format={pairsToText}
+                  onChange={(requestHeaders) => setProxyDraft({ ...proxyDraft, data: { ...proxyDraft.data, requestHeaders } })}
+                  textarea
+                  rows={3}
+                  hint={t('frp.headerHint')}
+                  mono
+                />
+                <ListInput
+                  label={t('frp.responseHeaders')}
+                  value={proxyDraft.data.responseHeaders}
+                  parse={textToPairs}
+                  format={pairsToText}
+                  onChange={(responseHeaders) => setProxyDraft({ ...proxyDraft, data: { ...proxyDraft.data, responseHeaders } })}
+                  textarea
+                  rows={3}
+                  hint={t('frp.headerHint')}
+                  mono
+                />
+              </div>
+            ) : null}
+            <div className="space-y-2 rounded-lg border border-line/8 bg-surface2/50 p-2.5">
+              <p className="text-[11px] font-medium text-ink/80">{t('frp.advancedProxy')}</p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <TextInput label={t('frp.bandwidthLimit')} value={proxyDraft.data.bandwidthLimit} placeholder="1MB" mono
+                  onChange={(value) => setProxyDraft({ ...proxyDraft, data: { ...proxyDraft.data, bandwidthLimit: value } })} />
+                <SelectInput label={t('frp.bandwidthLimitMode')} value={proxyDraft.data.bandwidthLimitMode || 'client'}
+                  options={[
+                    { value: 'client', label: t('frp.limitOnClient') },
+                    { value: 'server', label: t('frp.limitOnServer') },
+                  ]}
+                  onChange={(value) => setProxyDraft({ ...proxyDraft, data: { ...proxyDraft.data, bandwidthLimitMode: value as 'client' | 'server' } })} />
+                <TextInput label={t('frp.loadBalancerGroup')} value={proxyDraft.data.loadBalancerGroup || ''} mono
+                  onChange={(value) => setProxyDraft({ ...proxyDraft, data: { ...proxyDraft.data, loadBalancerGroup: value } })} hint={t('frp.loadBalancerHint')} />
+                <TextInput label={t('frp.loadBalancerGroupKey')} value={proxyDraft.data.loadBalancerGroupKey || ''} mono
+                  onChange={(value) => setProxyDraft({ ...proxyDraft, data: { ...proxyDraft.data, loadBalancerGroupKey: value } })} />
+                <SelectInput label={t('frp.healthCheckType')} value={proxyDraft.data.healthCheck?.type || ''}
+                  options={[
+                    { value: '', label: t('common.none') },
+                    { value: 'tcp', label: 'TCP' },
+                    { value: 'http', label: 'HTTP' },
+                  ]}
+                  onChange={(value) => setProxyDraft({ ...proxyDraft, data: { ...proxyDraft.data, healthCheck: { ...(proxyDraft.data.healthCheck || { timeoutSeconds: 3, maxFailed: 3, intervalSeconds: 10, path: '', httpHeaders: [] }), type: value as '' | 'tcp' | 'http' } } })} />
+                {proxyDraft.data.healthCheck?.type ? (
+                  <>
+                    <TextInput label={t('frp.healthCheckInterval')} type="number" value={String(proxyDraft.data.healthCheck.intervalSeconds || 10)}
+                      onChange={(value) => setProxyDraft({ ...proxyDraft, data: { ...proxyDraft.data, healthCheck: { ...proxyDraft.data.healthCheck, intervalSeconds: Number(value) || 10 } } })} />
+                    <TextInput label={t('frp.healthCheckTimeout')} type="number" value={String(proxyDraft.data.healthCheck.timeoutSeconds || 3)}
+                      onChange={(value) => setProxyDraft({ ...proxyDraft, data: { ...proxyDraft.data, healthCheck: { ...proxyDraft.data.healthCheck, timeoutSeconds: Number(value) || 3 } } })} />
+                    <TextInput label={t('frp.healthCheckMaxFailed')} type="number" value={String(proxyDraft.data.healthCheck.maxFailed || 3)}
+                      onChange={(value) => setProxyDraft({ ...proxyDraft, data: { ...proxyDraft.data, healthCheck: { ...proxyDraft.data.healthCheck, maxFailed: Number(value) || 3 } } })} />
+                    {proxyDraft.data.healthCheck.type === 'http' ? (
+                      <TextInput label={t('frp.healthCheckPath')} value={proxyDraft.data.healthCheck.path || ''} placeholder="/healthz" mono
+                        onChange={(value) => setProxyDraft({ ...proxyDraft, data: { ...proxyDraft.data, healthCheck: { ...proxyDraft.data.healthCheck, path: value } } })} />
+                    ) : null}
+                  </>
+                ) : null}
+              </div>
+              <ListInput
+                label={t('frp.metadatas')}
+                value={proxyDraft.data.metadatas}
+                parse={textToPairs}
+                format={pairsToText}
+                onChange={(metadatas) => setProxyDraft({ ...proxyDraft, data: { ...proxyDraft.data, metadatas } })}
+                textarea
+                rows={2}
+                hint={t('frp.metadatasHint')}
+                mono
+              />
             </div>
             <ToggleRow label={t('frp.enabled')} checked={proxyDraft.data.enabled}
               onChange={(value) => setProxyDraft({ ...proxyDraft, data: { ...proxyDraft.data, enabled: value } })} />
@@ -316,6 +423,21 @@ export function FrpProxyGroup({
               onChange={(value) => setVisitorDraft({ ...visitorDraft, data: { ...visitorDraft.data, bindAddr: value } })} />
             <TextInput label={t('frp.bindPort')} type="number" value={String(visitorDraft.data.bindPort || '')}
               onChange={(value) => setVisitorDraft({ ...visitorDraft, data: { ...visitorDraft.data, bindPort: Number(value) || 0 } })} />
+            {visitorDraft.data.type === 'xtcp' ? (
+              <>
+                <SelectInput
+                  label={t('frp.visitorProtocol')}
+                  value={visitorDraft.data.protocol || 'quic'}
+                  options={[{ value: 'quic', label: 'QUIC' }, { value: 'kcp', label: 'KCP' }]}
+                  onChange={(value) => setVisitorDraft({ ...visitorDraft, data: { ...visitorDraft.data, protocol: value as 'quic' | 'kcp' } })}
+                />
+                <ToggleRow
+                  label={t('frp.keepTunnelOpen')}
+                  checked={Boolean(visitorDraft.data.keepTunnelOpen)}
+                  onChange={(value) => setVisitorDraft({ ...visitorDraft, data: { ...visitorDraft.data, keepTunnelOpen: value } })}
+                />
+              </>
+            ) : null}
           </div>
         ) : null}
       </Modal>
