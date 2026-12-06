@@ -8,7 +8,7 @@ import { CredentialPicker } from '../components/CredentialPicker';
 import { formatRelative, joinLines, splitLines } from '../lib/format';
 import { useI18n } from '../context/I18nContext';
 import { useSettingsEditor } from '../hooks/useSettingsEditor';
-import type { Credential, DdnsProfile, DdnsProvider, DdnsRecord, DdnsRecordType, IpSource, Settings } from '../types';
+import type { DdnsProfile, DdnsProvider, DdnsRecord, DdnsRecordType, IpSource, Settings } from '../types';
 
 interface ProfileForm {
   id: string;
@@ -206,7 +206,6 @@ export function DdnsPage() {
   const { t } = useI18n();
   const [profiles, setProfiles] = useState<DdnsProfile[]>([]);
   const [providers, setProviders] = useState<DdnsProvider[]>([]);
-  const [, setCredentials] = useState<Credential[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
@@ -226,16 +225,14 @@ export function DdnsPage() {
 
   const load = useCallback(async () => {
     try {
-      const [list, providerList, status, credList] = await Promise.all([
+      const [list, providerList, status] = await Promise.all([
         api.get<{ profiles: DdnsProfile[] }>('ddns'),
         api.get<{ providers: DdnsProvider[] }>('ddns/providers'),
         api.get<{ settings: Settings }>('settings'),
-        api.get<{ credentials: Credential[] }>('credentials'),
       ]);
       setProfiles(list.profiles);
       setProviders(providerList.providers);
       setSettings(status.settings);
-      setCredentials(credList.credentials);
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error');
     } finally {

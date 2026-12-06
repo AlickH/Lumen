@@ -203,8 +203,12 @@ class DdnsManager {
     }
     const zone = record.zone || profile.records[0]?.zone || guessZone(record.domain);
     record.zone = zone;
-    if (!isValidDomain(zone) || !record.domain.endsWith(zone)) {
-      throw Object.assign(new Error(`${record.domain} 不属于主域名 ${zone}`), { status: 400 });
+    const inZone = record.domain === zone || record.domain.endsWith(`.${zone}`);
+    if (!isValidDomain(zone) || !inZone) {
+      throw Object.assign(
+        new Error(`${record.domain} 不属于主域名 ${zone}，请检查「主域名」是否填写正确`),
+        { status: 400 },
+      );
     }
   }
 

@@ -177,3 +177,19 @@ test('a changed address is written even inside the window', async () => {
     fsx.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a domain must belong to the zone on label boundaries', () => {
+  const { DdnsManager } = require('../src/ddns/manager');
+  const manager = new DdnsManager({
+    dataDir: os.tmpdir(),
+    logger: { info() {}, warn() {}, error() {} },
+    settings: { get: () => ({}) },
+    credentials: null,
+  });
+  assert.doesNotThrow(() => manager.validateRecord({ domain: 'a.example.com', zone: 'example.com' }, { records: [] }));
+  assert.doesNotThrow(() => manager.validateRecord({ domain: '*.example.com', zone: 'example.com' }, { records: [] }));
+  assert.throws(
+    () => manager.validateRecord({ domain: 'notexample.com', zone: 'example.com' }, { records: [] }),
+    /不属于主域名/,
+  );
+});

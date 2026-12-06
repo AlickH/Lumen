@@ -3,7 +3,7 @@ import { Download, Monitor, Moon, RefreshCw, Sun, Upload } from 'lucide-react';
 import { useApp, type ThemeMode } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import { api } from '../lib/api';
-import { Button, Card, Segmented } from '../components/ui';
+import { Button, Card, ConfirmDialog, Segmented } from '../components/ui';
 import { FormSection } from '../components/form';
 import { useI18n } from '../context/I18nContext';
 import { LOCALES, type Locale } from '../lib/i18n';
@@ -13,6 +13,7 @@ export function SettingsPage() {
   const { toast } = useToast();
   const { t, mode: localeMode, setMode: setLocaleMode } = useI18n();
   const [restoring, setRestoring] = useState(false);
+  const [pendingRestore, setPendingRestore] = useState<unknown>(null);
   const settings = status?.settings ?? null;
 
   const exportBackup = () => {
@@ -20,17 +21,25 @@ export function SettingsPage() {
   };
 
   const importBackup = async (file: File) => {
+    try {
+      setPendingRestore(JSON.parse(await file.text()));
+    } catch {
+      toast(t('settings.importInvalid'), 'error');
+    }
+  };
+
+  const confirmRestore = async () => {
+    if (!pendingRestore) return;
     setRestoring(true);
     try {
-      const text = await file.text();
-      const payload = JSON.parse(text);
-      await api.post('restore', payload, { timeoutMs: 120000 });
+      await api.post('restore', pendingRestore, { timeoutMs: 120000 });
       await refreshStatus();
       toast(t('settings.imported'), 'success');
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error');
     } finally {
       setRestoring(false);
+      setPendingRestore(null);
     }
   };
 
@@ -101,7 +110,15 @@ export function SettingsPage() {
         </div>
       </div>
 
-      
+      <ConfirmDialog
+        open={pendingRestore !== null}
+        title={t('settings.importBackup')}
+        message={t('settings.importConfirm')}
+        danger
+        pending={restoring}
+        onClose={() => { if (!restoring) setPendingRestore(null); }}
+        onConfirm={() => { void confirmRestore(); }}
+      />
     </div>
   );
 }

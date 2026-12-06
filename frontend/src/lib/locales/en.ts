@@ -502,6 +502,7 @@ const en: Record<string, unknown> = {
     importBackup: 'Import backup',
     backupHint: 'Backups include settings, DNS credentials, dynamic DNS, web rules and FRP instances, but no private keys. The file contains plaintext secrets, so store it carefully.',
     imported: 'Backup imported',
+    importInvalid: 'The backup file is not valid JSON',
     acmeCustomDirectory: 'Custom directory',
     acmePreferredChainHint: 'e.g. ISRG Root X1; empty uses the default',
 

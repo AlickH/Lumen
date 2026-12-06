@@ -294,10 +294,6 @@ class CertificateManager {
     }
   }
 
-  storeIssueKey(id, keyPem) {
-    this.issueKeys.set(id, keyPem);
-  }
-
   async httpChallengeHook(domain, token, keyAuthorization, port) {
     await this.httpServer.start(port || 80);
     this.httpServer.setToken(domain, token, keyAuthorization);

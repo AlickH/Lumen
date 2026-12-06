@@ -502,6 +502,7 @@ const zh = {
     importBackup: '导入备份',
     backupHint: '备份包含设置、DNS 凭据、动态域名、Web 规则与 FRP 实例，不包含证书私钥。文件内有明文密钥，请妥善保管。',
     imported: '备份已导入',
+    importInvalid: '备份文件不是合法的 JSON',
     acmeCustomDirectory: '自定义 Directory',
     acmePreferredChainHint: '例如 ISRG Root X1，留空使用默认',
 
