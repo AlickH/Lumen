@@ -89,12 +89,16 @@ async function createDnsChallengePublisher(record, logger) {
   };
 }
 
-async function issueCertificate({ record, logger, settings, onHttpChallenge, challengePort, dnsResolver }) {
+async function createAccountKey() {
+  return acme.crypto.createPrivateEcdsaKey();
+}
+
+async function issueCertificate({ record, accountKey: providedAccountKey, logger, settings, onHttpChallenge, challengePort, dnsResolver }) {
   if (challengePort) acme.axios.defaults.acmeSettings.httpChallengePort = challengePort;
   acme.axios.defaults.acmeSettings.retryMaxAttempts = 3;
   acme.axios.defaults.acmeSettings.retryDefaultDelay = 2;
   const directoryUrl = resolveDirectory(settings, record.directory);
-  const accountKey = record.accountKey || (await acme.crypto.createPrivateEcdsaKey());
+  const accountKey = providedAccountKey || record.accountKey || (await createAccountKey());
   const client = new acme.Client({
     directoryUrl,
     accountKey,
@@ -184,4 +188,4 @@ async function waitForTxt(name, value, logger, resolver, { attempts = 20, interv
   logger.warn('cert', `${name} 的 TXT 记录在等待期内未在本地解析到，继续提交验证`);
 }
 
-module.exports = { issueCertificate, DIRECTORIES, challengeRecordName, zoneForRecord };
+module.exports = { issueCertificate, createAccountKey, resolveDirectory, DIRECTORIES, challengeRecordName, zoneForRecord };

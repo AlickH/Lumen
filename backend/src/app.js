@@ -161,11 +161,22 @@ function createApp({ env, service, logger }) {
     if (!removed) return res.status(404).json({ error: '证书不存在' });
     res.json({ ok: true, certificates: service.certificates.list() });
   }));
+  // 签发可能持续数分钟（DNS 传播 + CA 验证），请求立即返回，结果写进证书状态。
   api.post('/certificates/:id/issue', asyncRoute(async (req, res) => {
-    res.json({ certificate: await service.certificates.issue(req.params.id, { force: true }) });
+    const { certificates } = service;
+    if (!certificates.get(req.params.id)) return res.status(404).json({ error: '证书不存在' });
+    if (certificates.isBusy(req.params.id)) {
+      return res.status(409).json({ error: '该证书正在签发中，请稍后再试', code: 'conflict' });
+    }
+    void certificates.issue(req.params.id, { force: true }).catch(() => {});
+    res.status(202).json({ certificate: certificates.getPublic(req.params.id) });
   }));
   api.post('/certificates/check', asyncRoute(async (req, res) => {
-    res.json(await service.certificates.checkAll());
+    if (service.certificates.isChecking()) {
+      return res.status(409).json({ error: '正在检查证书，请稍后再试', code: 'conflict' });
+    }
+    void service.certificates.checkAll().catch((error) => logger.error('cert', `检查证书失败：${error.message}`));
+    res.status(202).json({ started: true });
   }));
   api.get('/certificates/:id/download', asyncRoute(async (req, res) => {
     const record = service.certificates.get(req.params.id);
@@ -276,10 +287,10 @@ function createApp({ env, service, logger }) {
     const limit = Number(req.query.limit) || 300;
     res.json({ entries: logger.list({ since, limit }), latestId: logger.latestId() });
   }));
-  api.post('/logs/clear', (req, res) => {
-    logger.clear();
+  api.post('/logs/clear', asyncRoute(async (req, res) => {
+    await logger.clear();
     res.json({ ok: true });
-  });
+  }));
 
   app.use('/api', api);
   app.use('/api', (req, res) => res.status(404).json({ error: '接口不存在' }));

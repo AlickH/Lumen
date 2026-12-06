@@ -307,3 +307,91 @@ test('websocket upgrades honour the subrule basic auth', async () => {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('a forged X-Forwarded-For does not replace the real client address', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumen-xff-'));
+  const logger = { info() {}, warn() {}, error() {}, debug() {} };
+  const settings = await new SettingsStore(dataDir).init();
+  const certificates = { readPemById: async () => null };
+  const manager = new WebProxyManager({ dataDir, logger, settings, certificates });
+  await manager.init();
+
+  const backend = await startBackend();
+  const listenPort = await freePort();
+  await manager.create({
+    name: 'xff',
+    port: listenPort,
+    listenHost: '127.0.0.1',
+    subrules: [{ name: 'app', domains: ['app.test'], target: `http://127.0.0.1:${backend.address().port}` }],
+  });
+
+  const call = (headers) => new Promise((resolve, reject) => {
+    const req = http.request({ hostname: '127.0.0.1', port: listenPort, path: '/', headers }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve(JSON.parse(Buffer.concat(chunks).toString())));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+
+  try {
+    const body = await call({ Host: 'app.test', 'X-Forwarded-For': '203.0.113.9' });
+    assert.equal(body.realIp, '127.0.0.1');
+    assert.match(body.forwardedFor, /127\.0\.0\.1$/);
+    assert.match(body.forwardedFor, /^203\.0\.113\.9, /);
+  } finally {
+    await manager.stop();
+    backend.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('static rules stream files and honour byte ranges', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumen-static-'));
+  const siteDir = path.join(dataDir, 'site');
+  fs.mkdirSync(siteDir, { recursive: true });
+  fs.writeFileSync(path.join(siteDir, 'data.txt'), 'abcdefghij');
+  const logger = { info() {}, warn() {}, error() {}, debug() {} };
+  const settings = await new SettingsStore(dataDir).init();
+  const certificates = { readPemById: async () => null };
+  const manager = new WebProxyManager({ dataDir, logger, settings, certificates });
+  await manager.init();
+
+  const listenPort = await freePort();
+  await manager.create({
+    name: 'static',
+    port: listenPort,
+    listenHost: '127.0.0.1',
+    subrules: [{ name: 'site', domains: ['static.test'], ruleType: 'static', target: siteDir }],
+  });
+
+  const call = (path, headers = {}) => new Promise((resolve, reject) => {
+    const req = http.request({ hostname: '127.0.0.1', port: listenPort, path, headers: { Host: 'static.test', ...headers } }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString() }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+
+  try {
+    const full = await call('/data.txt');
+    assert.equal(full.status, 200);
+    assert.equal(full.body, 'abcdefghij');
+    assert.equal(full.headers['accept-ranges'], 'bytes');
+
+    const partial = await call('/data.txt', { Range: 'bytes=2-5' });
+    assert.equal(partial.status, 206);
+    assert.equal(partial.body, 'cdef');
+    assert.equal(partial.headers['content-range'], 'bytes 2-5/10');
+    assert.equal(partial.headers['content-length'], '4');
+
+    assert.equal((await call('/missing.txt')).status, 404);
+    assert.equal((await call('/data.txt', { Range: 'bytes=99-100' })).status, 416);
+  } finally {
+    await manager.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

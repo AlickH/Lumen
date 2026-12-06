@@ -160,3 +160,56 @@ test('a certificate keeps the credential it was created with', async () => {
     await s.cleanup();
   }
 });
+
+test('issuing a certificate answers immediately instead of holding the request', async () => {
+  const s = await setup();
+  try {
+    const credential = await s.call('POST', '/api/credentials', {
+      name: 'cf',
+      provider: 'cloudflare',
+      values: { token: 'secret-token' },
+    });
+    const created = await s.call('POST', '/api/certificates', {
+      name: 'home',
+      domains: ['home.example.test'],
+      challenge: 'dns-01',
+      provider: 'cloudflare',
+      credentialId: credential.body.credential.id,
+    });
+    const id = created.body.certificate.id;
+
+    const started = [];
+    s.service.certificates.issue = (certificateId) => {
+      started.push(certificateId);
+      return new Promise(() => {});
+    };
+    const accepted = await s.call('POST', `/api/certificates/${id}/issue`);
+    assert.equal(accepted.status, 202);
+    assert.deepEqual(started, [id]);
+
+    s.service.certificates.busy.add(id);
+    const conflict = await s.call('POST', `/api/certificates/${id}/issue`);
+    assert.equal(conflict.status, 409);
+    s.service.certificates.busy.delete(id);
+
+    const missing = await s.call('POST', '/api/certificates/not-a-cert/issue');
+    assert.equal(missing.status, 404);
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test('checking certificates runs in the background', async () => {
+  const s = await setup();
+  try {
+    s.service.certificates.checkAll = () => new Promise(() => {});
+    const accepted = await s.call('POST', '/api/certificates/check');
+    assert.equal(accepted.status, 202);
+
+    s.service.certificates.checking = true;
+    const conflict = await s.call('POST', '/api/certificates/check');
+    assert.equal(conflict.status, 409);
+  } finally {
+    await s.cleanup();
+  }
+});

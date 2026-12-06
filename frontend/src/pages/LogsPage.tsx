@@ -15,33 +15,34 @@ const LEVEL_TONE: Record<string, 'neutral' | 'accent' | 'warning' | 'danger'> = 
 
 export function LogsPage() {
   const { toast } = useToast();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [entries, setEntries] = useState<LogEntry[]>([]);
   const [level, setLevel] = useState<'all' | 'info' | 'warning' | 'error' | 'debug'>('all');
   const [source, setSource] = useState('all');
   const [search, setSearch] = useState('');
   const [paused, setPaused] = useState(false);
-  const [autoScroll] = useState(true);
+  const [following, setFollowing] = useState(true);
   const sinceRef = useRef(0);
+  const inFlight = useRef(false);
   const boxRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async (reset: boolean) => {
+    // 定时轮询与手动刷新共用 since，允许并发会把同一批日志追加两遍。
+    if (inFlight.current) return;
+    inFlight.current = true;
     try {
       const data = await api.get<{ entries: LogEntry[]; latestId: number }>(`logs?since=${reset ? 0 : sinceRef.current}&limit=500`);
-      if (reset) {
-        setEntries(data.entries);
-        sinceRef.current = data.latestId;
-        return;
-      }
-      if (data.entries.length) {
-        setEntries((prev) => {
-          const merged = [...prev, ...data.entries];
-          return merged.slice(-1500);
-        });
-        sinceRef.current = data.latestId;
-      }
+      setEntries((previous) => {
+        if (reset) return data.entries;
+        if (!data.entries.length) return previous;
+        const seen = new Set(previous.map((entry) => entry.id));
+        return [...previous, ...data.entries.filter((entry) => !seen.has(entry.id))].slice(-1500);
+      });
+      sinceRef.current = reset ? data.latestId : Math.max(sinceRef.current, data.latestId);
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error');
+    } finally {
+      inFlight.current = false;
     }
   }, [toast]);
 
@@ -68,9 +69,9 @@ export function LogsPage() {
   );
 
   useEffect(() => {
-    if (!autoScroll || !boxRef.current) return;
+    if (!following || !boxRef.current) return;
     boxRef.current.scrollTop = boxRef.current.scrollHeight;
-  }, [filtered, autoScroll]);
+  }, [filtered, following]);
 
   const clear = async () => {
     try {
@@ -120,7 +121,7 @@ export function LogsPage() {
         <SearchInput value={search} onChange={setSearch} className="min-w-[160px] flex-1 sm:max-w-[260px]" />
         <div className="ml-auto flex items-center gap-1">
           <Button variant="ghost" size="sm" icon={paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />} onClick={() => setPaused((value) => !value)}>
-            {paused ? t('logs.autoScroll') : t('logs.autoScroll')}
+            {paused ? t('logs.resume') : t('logs.pause')}
           </Button>
           <Button variant="ghost" size="sm" icon={<RefreshCw className="h-3.5 w-3.5" />} onClick={() => { void load(true); }}>{t('common.refresh')}</Button>
           <Button variant="ghost" size="sm" icon={<Copy className="h-3.5 w-3.5" />} onClick={() => { void copyAll(); }}>{t('logs.copyAll')}</Button>
@@ -132,10 +133,17 @@ export function LogsPage() {
         {filtered.length === 0 ? (
           <EmptyState icon={<ScrollText className="h-5 w-5" />} title={t('logs.empty')} />
         ) : (
-          <div ref={boxRef} className="scrollbar-thin max-h-[calc(100vh-220px)] min-h-[320px] overflow-auto px-3 py-2">
+          <div
+            ref={boxRef}
+            onScroll={() => {
+              const box = boxRef.current;
+              if (box) setFollowing(box.scrollHeight - box.scrollTop - box.clientHeight < 40);
+            }}
+            className="scrollbar-thin max-h-[calc(100vh-220px)] min-h-[320px] overflow-auto px-3 py-2"
+          >
             {filtered.map((entry) => (
               <div key={entry.id} className="log-line border-b border-line/5 py-1 text-[11px] last:border-0">
-                <span className="mono text-muted/70">{new Date(entry.time).toLocaleTimeString('zh-CN', { hour12: false })}</span>
+                <span className="mono text-muted/70">{new Date(entry.time).toLocaleTimeString(locale === 'zh' ? 'zh-CN' : 'en-US', { hour12: false })}</span>
                 <span className="log-source mono text-muted/60">{entry.source}</span>
                 <span>
                   <Badge tone={LEVEL_TONE[entry.level] || 'neutral'} className="!px-1 !text-[10px]">{entry.level.toUpperCase()}</Badge>

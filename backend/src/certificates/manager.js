@@ -5,7 +5,7 @@ const tls = require('node:tls');
 const { JsonCollection } = require('../store');
 const { cleanText, cleanMultiline, randomId, writeFileAtomic, ensureDir } = require('../util');
 const { AppError } = require('../errors');
-const { issueCertificate } = require('./acme');
+const { issueCertificate, createAccountKey, resolveDirectory } = require('./acme');
 const { HttpChallengeServer } = require('./http-challenge');
 
 // 证书只有一种形态：由 ACME 自动签发、到期前自动续签。
@@ -87,6 +87,7 @@ class CertificateManager {
     this.certDir = path.join(dataDir, 'certificates');
     this.timer = null;
     this.busy = new Set();
+    this.checking = false;
     this.httpServer = new HttpChallengeServer({ logger });
   }
 
@@ -184,6 +185,20 @@ class CertificateManager {
     return updated;
   }
 
+  // ACME 账号由账号密钥标识；不落盘就会每次签发都注册新账号，撞上 CA 的注册频率限制。
+  async accountKeyFor(directoryUrl) {
+    const name = crypto.createHash('sha256').update(directoryUrl).digest('hex').slice(0, 16);
+    const file = path.join(this.certDir, `account-${name}.key`);
+    try {
+      return await fs.readFile(file, 'utf8');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    const key = String(await createAccountKey());
+    await writeFileAtomic(file, key, 0o600);
+    return key;
+  }
+
   // DNS-01 走共享凭据；迁移来的旧证书可能仍把凭据内嵌在记录里。
   resolveCredentials(record) {
     if (record.credentialId && this.credentials) {
@@ -254,8 +269,10 @@ class CertificateManager {
     this.busy.add(id);
     await this.store.update(id, { status: 'pending', lastError: '' });
     try {
+      const directoryUrl = resolveDirectory(this.settings.get(), record.directory);
       const { certificatePem, keyPem } = await issueCertificate({
         record: { ...record, credentials: this.resolveCredentials(record) },
+        accountKey: await this.accountKeyFor(directoryUrl),
         logger: this.logger,
         settings: this.settings.get(),
         onHttpChallenge: (domain, token, keyAuthorization) => this.httpChallengeHook(domain, token, keyAuthorization, record.httpPort),
@@ -302,30 +319,44 @@ class CertificateManager {
     this.timer.unref?.();
   }
 
+  isBusy(id) {
+    return this.busy.has(id);
+  }
+
+  isChecking() {
+    return this.checking;
+  }
+
   async checkAll() {
+    if (this.checking) return { skipped: true, message: '正在检查证书' };
     const settings = this.settings.get();
     if (!settings.sslEnabled) return { skipped: true };
-    const records = this.store.list().filter((record) => record.enabled && record.domains.length > 0);
-    const results = [];
-    for (const record of records) {
-      const renewDays = Number(settings.sslRenewDays) || 30;
-      const status = statusFor(record.notAfter, renewDays);
-      if (status === 'valid') {
-        await this.store.update(record.id, { status, lastCheckedAt: Date.now() });
-        continue;
+    this.checking = true;
+    try {
+      const records = this.store.list().filter((record) => record.enabled && record.domains.length > 0);
+      const results = [];
+      for (const record of records) {
+        const renewDays = Number(settings.sslRenewDays) || 30;
+        const status = statusFor(record.notAfter, renewDays);
+        if (status === 'valid') {
+          await this.store.update(record.id, { status, lastCheckedAt: Date.now() });
+          continue;
+        }
+        if (!record.autoRenew && status !== 'expired') {
+          await this.store.update(record.id, { status, lastCheckedAt: Date.now() });
+          continue;
+        }
+        try {
+          results.push(await this.issue(record.id, { force: true }));
+        } catch (error) {
+          results.push({ id: record.id, error: error.message });
+        }
       }
-      if (!record.autoRenew && status !== 'expired') {
-        await this.store.update(record.id, { status, lastCheckedAt: Date.now() });
-        continue;
-      }
-      try {
-        results.push(await this.issue(record.id, { force: true }));
-      } catch (error) {
-        results.push({ id: record.id, error: error.message });
-      }
+      this.notifyChanged();
+      return { results };
+    } finally {
+      this.checking = false;
     }
-    this.notifyChanged();
-    return { results };
   }
 
   async serverCertificate(host) {

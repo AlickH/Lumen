@@ -18,13 +18,36 @@ class Logger {
 
   async init() {
     await fs.promises.mkdir(this.logDir, { recursive: true });
+    this.stream = fs.createWriteStream(this.file, { flags: 'a' });
+    this.ready = true;
+    await this.loadHistory();
     try {
       this.fileBytes = (await fs.promises.stat(this.file)).size;
     } catch {
       this.fileBytes = 0;
     }
-    this.stream = fs.createWriteStream(this.file, { flags: 'a' });
-    this.ready = true;
+  }
+
+  // 重启后日志页仍能看到上一轮进程的日志。
+  async loadHistory() {
+    let text;
+    try {
+      text = await fs.promises.readFile(this.file, 'utf8');
+    } catch {
+      return;
+    }
+    if (!text) return;
+    const entries = [];
+    for (const line of text.split('\n')) {
+      if (!line) continue;
+      const match = line.match(/^(\S+) \[(debug|info|warning|error)\] \[([^\]]+)\] (.*)$/);
+      if (match) {
+        entries.push({ time: Date.parse(match[1]) || Date.now(), level: match[2], source: match[3], message: match[4] });
+      } else if (entries.length) {
+        entries[entries.length - 1].message += `\n${line}`;
+      }
+    }
+    this.entries = entries.slice(-MAX_ENTRIES).map((entry) => ({ ...entry, id: this.nextId++ }));
   }
 
   async rotate() {
@@ -110,13 +133,24 @@ class Logger {
     return this.nextId - 1;
   }
 
-  clear() {
+  async clear() {
     this.entries = [];
+    const stream = this.stream;
+    this.stream = null;
+    this.ready = false;
+    if (stream) await new Promise((resolve) => stream.end(resolve));
+    await fs.promises.writeFile(this.file, '');
+    this.stream = fs.createWriteStream(this.file, { flags: 'a' });
+    this.ready = true;
+    this.fileBytes = 0;
   }
 
-  close() {
-    if (this.stream) this.stream.end();
+  async close() {
     this.ready = false;
+    if (!this.stream) return;
+    const stream = this.stream;
+    this.stream = null;
+    await new Promise((resolve) => stream.end(resolve));
   }
 }
 

@@ -60,6 +60,57 @@ export function TextInput({
   );
 }
 
+// 数字字段在编辑期间保留用户输入的文本，失焦时再按范围收敛，
+// 避免清空重输时被默认值当场改写。
+export function NumberInput({
+  label,
+  value,
+  onChange,
+  min,
+  max,
+  hint,
+}: {
+  label: string;
+  value: number;
+  onChange: (value: number) => void;
+  min?: number;
+  max?: number;
+  hint?: ReactNode;
+}) {
+  const [text, setText] = useState(() => String(value));
+  const editing = useRef(false);
+
+  useEffect(() => {
+    if (!editing.current) setText(String(value));
+  }, [value]);
+
+  const clamp = (number: number) => Math.min(max ?? Number.MAX_SAFE_INTEGER, Math.max(min ?? Number.MIN_SAFE_INTEGER, number));
+
+  return (
+    <TextInput
+      label={label}
+      type="number"
+      value={text}
+      hint={hint}
+      onFocus={() => {
+        editing.current = true;
+      }}
+      onChange={(raw) => {
+        setText(raw);
+        const number = Number(raw);
+        if (raw.trim() !== '' && Number.isFinite(number)) onChange(clamp(number));
+      }}
+      onBlur={() => {
+        editing.current = false;
+        const number = Number(text);
+        const next = text.trim() !== '' && Number.isFinite(number) ? clamp(number) : value;
+        setText(String(next));
+        onChange(next);
+      }}
+    />
+  );
+}
+
 // 列表字段在编辑期间保留原始文本，否则「逗号/换行刚输入就被过滤掉」会让第二项永远录不进去。
 export function ListInput<T>({
   label,

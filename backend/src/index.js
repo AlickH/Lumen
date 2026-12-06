@@ -53,7 +53,7 @@ async function main() {
     if (env.socketPath) {
       await fs.promises.rm(env.socketPath, { force: true });
     }
-    logger.close();
+    await logger.close();
     process.exit(0);
   };
   process.on('SIGTERM', () => shutdown('SIGTERM'));

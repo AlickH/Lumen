@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 const tls = require('node:tls');
+const crypto = require('node:crypto');
 const { JsonCollection } = require('../store');
 const { cleanText, randomId } = require('../util');
 const { domainMatches } = require('../certificates/manager');
@@ -83,7 +84,13 @@ function basicAuthOk(users, header) {
   if (index === -1) return false;
   const user = decoded.slice(0, index);
   const password = decoded.slice(index + 1);
-  return users.some((entry) => entry.user === user && entry.password === password);
+  return users.some((entry) => safeEqual(entry.user, user) && safeEqual(entry.password, password));
+}
+
+function safeEqual(left, right) {
+  const a = Buffer.from(String(left));
+  const b = Buffer.from(String(right));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 // 两条监听规则能否同时绑定端口：相同地址必然冲突，通配地址覆盖同族地址。
@@ -132,8 +139,14 @@ function buildTargetUrl(rule, req) {
   return target;
 }
 
+const HOP_BY_HOP = new Set([
+  'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
+  'te', 'trailer', 'transfer-encoding', 'upgrade',
+]);
+
 function forwardHeaders(req, rule, target, clientIp) {
   const headers = { ...req.headers };
+  for (const name of HOP_BY_HOP) delete headers[name];
   delete headers.host;
   if (!rule.preserveHost) headers.host = target.host;
   if (rule.addXForwarded) {
@@ -522,8 +535,7 @@ class WebProxyManager {
   }
 
   clientIp(req) {
-    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-    return forwarded || req.socket.remoteAddress || '';
+    return req.socket.remoteAddress || '';
   }
 
   handleRequest(entry, req, res) {
@@ -600,22 +612,21 @@ class WebProxyManager {
       res.end('禁止访问');
       return;
     }
-    let filePath = target;
-    try {
-      if (fs.statSync(filePath).isDirectory()) filePath = path.join(filePath, 'index.html');
-    } catch {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('文件不存在');
-      return;
-    }
-    fs.readFile(filePath, (error, data) => {
+    fs.stat(target, (error, stat) => {
       if (error) {
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('文件不存在');
         return;
       }
-      res.writeHead(200, { 'Content-Type': guessMime(filePath), 'Content-Length': data.length });
-      res.end(data);
+      const filePath = stat.isDirectory() ? path.join(target, 'index.html') : target;
+      fs.stat(filePath, (fileError, fileStat) => {
+        if (fileError || !fileStat.isFile()) {
+          res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('文件不存在');
+          return;
+        }
+        serveStaticFile(req, res, filePath, fileStat);
+      });
     });
   }
 
@@ -718,6 +729,55 @@ class WebProxyManager {
     });
     upstream.end();
   }
+}
+
+function parseRange(header, size) {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(String(header || '').trim());
+  if (!match) return null;
+  const [, rawStart, rawEnd] = match;
+  if (rawStart === '' && rawEnd === '') return null;
+  let start;
+  let end;
+  if (rawStart === '') {
+    const length = Number(rawEnd);
+    if (!Number.isFinite(length) || length <= 0) return 'invalid';
+    start = Math.max(0, size - length);
+    end = size - 1;
+  } else {
+    start = Number(rawStart);
+    end = rawEnd === '' ? size - 1 : Number(rawEnd);
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size) return 'invalid';
+  return { start, end: Math.min(end, size - 1) };
+}
+
+function serveStaticFile(req, res, filePath, stat) {
+  const headers = {
+    'Content-Type': guessMime(filePath),
+    'Accept-Ranges': 'bytes',
+    'Last-Modified': stat.mtime.toUTCString(),
+  };
+  const range = parseRange(req.headers.range, stat.size);
+  if (range === 'invalid') {
+    res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+    res.end();
+    return;
+  }
+  if (range) {
+    headers['Content-Length'] = range.end - range.start + 1;
+    headers['Content-Range'] = `bytes ${range.start}-${range.end}/${stat.size}`;
+    res.writeHead(206, headers);
+  } else {
+    headers['Content-Length'] = stat.size;
+    res.writeHead(200, headers);
+  }
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+  const stream = fs.createReadStream(filePath, range ? { start: range.start, end: range.end } : undefined);
+  stream.on('error', () => res.destroy());
+  stream.pipe(res);
 }
 
 function closeServer(server) {

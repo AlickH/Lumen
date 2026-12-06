@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Download, FileKey2, Plus, RefreshCw, Settings2, Sparkles, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useToast } from '../context/ToastContext';
 import { Badge, Button, Card, ConfirmDialog, EmptyState, Modal, Segmented, Switch } from '../components/ui';
-import { FormSection, SelectInput, TextInput } from '../components/form';
+import { FormSection, NumberInput, SelectInput, TextInput } from '../components/form';
 import { CredentialPicker } from '../components/CredentialPicker';
 import { formatDate, formatDateTime } from '../lib/format';
 import { useI18n } from '../context/I18nContext';
+import { useSettingsEditor } from '../hooks/useSettingsEditor';
 import type { Certificate, DdnsProvider, Settings } from '../types';
 
 interface FormState {
@@ -53,7 +54,9 @@ export function CertificatesPage() {
   const [removing, setRemoving] = useState<Certificate | null>(null);
   const [issuing, setIssuing] = useState<Certificate | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsDraft, setSettingsDraft] = useState<Settings | null>(null);
+  const settingsEditor = useSettingsEditor({
+    onError: (message) => toast(message, 'error'),
+  });
 
   const load = useCallback(async () => {
     try {
@@ -128,10 +131,9 @@ export function CertificatesPage() {
   const issue = async () => {
     if (!issuing) return;
     setBusy('issue');
-    toast(t('certificates.issueStarted'), 'info');
     try {
-      await api.post(`certificates/${issuing.id}/issue`, {}, { timeoutMs: 240000 });
-      toast(t('certificates.issued'), 'success');
+      await api.post(`certificates/${issuing.id}/issue`);
+      toast(t('certificates.issueStarted'), 'info');
       setIssuing(null);
       await load();
     } catch (error) {
@@ -146,22 +148,40 @@ export function CertificatesPage() {
   const openSettings = async () => {
     try {
       const result = await api.get<{ settings: Settings }>('settings');
-      setSettingsDraft(result.settings);
+      settingsEditor.open(result.settings);
       setSettingsOpen(true);
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error');
     }
   };
 
-  const patchSettings = async (patch: Partial<Settings>) => {
-    if (!settingsDraft) return;
-    setSettingsDraft({ ...settingsDraft, ...patch });
-    try {
-      await api.patch('settings', patch);
-    } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), 'error');
-    }
+  const closeSettings = () => {
+    void settingsEditor.close();
+    setSettingsOpen(false);
   };
+
+  // 签发在后台进行：有 pending 证书时轮询列表，状态落定后给出结果提示。
+  const pendingCount = certificates.filter((item) => item.status === 'pending').length;
+  const previousStatus = useRef<Map<string, string>>(new Map());
+
+  useEffect(() => {
+    if (!pendingCount) return;
+    const timer = setInterval(() => { void load(); }, 3000);
+    return () => clearInterval(timer);
+  }, [pendingCount, load]);
+
+  useEffect(() => {
+    const previous = previousStatus.current;
+    for (const certificate of certificates) {
+      if (previous.get(certificate.id) !== 'pending' || certificate.status === 'pending') continue;
+      if (certificate.status === 'error') {
+        toast(certificate.lastError || t('certificates.issueFailed'), 'error');
+      } else {
+        toast(t('certificates.issued'), 'success');
+      }
+    }
+    previousStatus.current = new Map(certificates.map((item) => [item.id, item.status]));
+  }, [certificates, t, toast]);
 
   const remove = async () => {
     if (!removing) return;
@@ -397,38 +417,40 @@ export function CertificatesPage() {
       {/* 证书自身的运行参数 */}
       <Modal
         open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
+        onClose={closeSettings}
         title={t('certificates.pageSettings')}
         size="md"
-        footer={<Button variant="primary" size="sm" onClick={() => setSettingsOpen(false)}>{t('common.done')}</Button>}
+        footer={<Button variant="primary" size="sm" onClick={closeSettings}>{t('common.done')}</Button>}
       >
-        {settingsDraft ? (
+        {settingsEditor.draft ? (
           <div className="space-y-3">
             <label className="flex items-center gap-2 text-[12px] text-muted">
               <Switch
-                checked={settingsDraft.sslEnabled}
-                onChange={(value) => { void patchSettings({ sslEnabled: value }); }}
+                checked={settingsEditor.draft.sslEnabled}
+                onChange={(value) => { settingsEditor.patch({ sslEnabled: value }); }}
               />
               {t('certificates.autoRenewEnabled')}
             </label>
             <div className="grid gap-3 sm:grid-cols-2">
-              <TextInput
+              <NumberInput
                 label={t('settings.sslRenewDays')}
-                value={String(settingsDraft.sslRenewDays)}
-                onChange={(value) => { void patchSettings({ sslRenewDays: Number(value) || 30 }); }}
-                type="number"
+                value={settingsEditor.draft.sslRenewDays}
+                min={1}
+                max={89}
+                onChange={(value) => settingsEditor.patch({ sslRenewDays: value })}
                 hint={t('certificates.renewDaysHint')}
               />
-              <TextInput
+              <NumberInput
                 label={t('settings.sslCheckHours')}
-                value={String(settingsDraft.sslCheckHours)}
-                onChange={(value) => { void patchSettings({ sslCheckHours: Number(value) || 6 }); }}
-                type="number"
+                value={settingsEditor.draft.sslCheckHours}
+                min={1}
+                max={168}
+                onChange={(value) => settingsEditor.patch({ sslCheckHours: value })}
                 hint={t('certificates.checkHoursHint')}
               />
               <SelectInput
                 label={t('settings.acmeDirectory')}
-                value={settingsDraft.acmeDirectory}
+                value={settingsEditor.draft.acmeDirectory}
                 options={[
                   { value: 'letsencrypt', label: t('acme.letsencrypt') },
                   { value: 'zerossl', label: t('acme.zerossl') },
@@ -436,36 +458,36 @@ export function CertificatesPage() {
                   { value: 'buypass', label: t('acme.buypass') },
                   { value: 'custom', label: t('acme.custom') },
                 ]}
-                onChange={(value) => { void patchSettings({ acmeDirectory: value }); }}
+                onChange={(value) => { settingsEditor.patch({ acmeDirectory: value }); }}
               />
-              {settingsDraft.acmeDirectory === 'custom' ? (
+              {settingsEditor.draft.acmeDirectory === 'custom' ? (
                 <TextInput
                   label={t('settings.acmeCustomDirectory')}
-                  value={settingsDraft.acmeCustomDirectory}
-                  onChange={(value) => { void patchSettings({ acmeCustomDirectory: value }); }}
+                  value={settingsEditor.draft.acmeCustomDirectory}
+                  onChange={(value) => { settingsEditor.patch({ acmeCustomDirectory: value }); }}
                   placeholder="https://acme.example.com/directory"
                   mono
                 />
               ) : null}
               <TextInput
                 label={t('settings.acmePreferredChain')}
-                value={settingsDraft.acmePreferredChain}
-                onChange={(value) => { void patchSettings({ acmePreferredChain: value }); }}
+                value={settingsEditor.draft.acmePreferredChain}
+                onChange={(value) => { settingsEditor.patch({ acmePreferredChain: value }); }}
                 hint={t('settings.acmePreferredChainHint')}
                 mono
               />
               <TextInput
                 label={t('settings.acmeEmail')}
-                value={settingsDraft.acmeEmail}
-                onChange={(value) => { void patchSettings({ acmeEmail: value }); }}
+                value={settingsEditor.draft.acmeEmail}
+                onChange={(value) => { settingsEditor.patch({ acmeEmail: value }); }}
                 hint={t('settings.acmeEmailHint')}
                 type="email"
               />
             </div>
             <label className="flex items-center gap-2 text-[12px] text-muted">
               <Switch
-                checked={settingsDraft.acmeUseStaging}
-                onChange={(value) => { void patchSettings({ acmeUseStaging: value }); }}
+                checked={settingsEditor.draft.acmeUseStaging}
+                onChange={(value) => { settingsEditor.patch({ acmeUseStaging: value }); }}
               />
               {t('settings.acmeUseStaging')}
             </label>

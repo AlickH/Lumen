@@ -151,7 +151,7 @@ export function OverviewPage() {
               className="justify-start"
               loading={busy === 'cert'}
               icon={<ShieldCheck className="h-3.5 w-3.5" />}
-              onClick={() => { void run('cert', () => api.post('certificates/check', {}, { timeoutMs: 300000 }), t('certificates.checked')); }}
+              onClick={() => { void run('cert', () => api.post('certificates/check'), t('certificates.checked')); }}
             >
               {t('overview.quickCert')}
             </Button>

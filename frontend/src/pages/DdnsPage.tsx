@@ -3,10 +3,11 @@ import { ChevronDown, Globe2, KeyRound, Play, Plus, RefreshCw, Settings2, Trash2
 import { api } from '../lib/api';
 import { useToast } from '../context/ToastContext';
 import { Badge, Button, Card, ConfirmDialog, EmptyState, Modal, Segmented, Switch } from '../components/ui';
-import { ListInput, SelectInput, TextInput } from '../components/form';
+import { ListInput, NumberInput, SelectInput, TextInput } from '../components/form';
 import { CredentialPicker } from '../components/CredentialPicker';
 import { formatRelative, joinLines, splitLines } from '../lib/format';
 import { useI18n } from '../context/I18nContext';
+import { useSettingsEditor } from '../hooks/useSettingsEditor';
 import type { Credential, DdnsProfile, DdnsProvider, DdnsRecord, DdnsRecordType, IpSource, Settings } from '../types';
 
 interface ProfileForm {
@@ -216,9 +217,12 @@ export function DdnsPage() {
   const [removingRecord, setRemovingRecord] = useState<{ profile: DdnsProfile; record: DdnsRecord } | null>(null);
   const [profileTab, setProfileTab] = useState<'basic' | 'provider' | 'ip' | 'records'>('basic');
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsDraft, setSettingsDraft] = useState<Settings | null>(null);
   const [detected, setDetected] = useState('');
   const [ipPreview, setIpPreview] = useState<{ ipv4: string; ipv6: string }>({ ipv4: '', ipv6: '' });
+  const settingsEditor = useSettingsEditor({
+    onError: (message) => toast(message, 'error'),
+    onSaved: (saved) => setSettings(saved),
+  });
 
   const load = useCallback(async () => {
     try {
@@ -441,22 +445,15 @@ export function DdnsPage() {
   };
 
   const openSettings = () => {
-    setSettingsDraft(settings ? { ...settings } : null);
+    if (!settings) return;
+    settingsEditor.open(settings);
     setDetected('');
     setSettingsOpen(true);
   };
 
-  const patchSettings = async (patch: Partial<Settings>) => {
-    if (!settingsDraft) return;
-    const merged = { ...settingsDraft, ...patch };
-    setSettingsDraft(merged);
-    try {
-      const result = await api.patch<{ settings: Settings }>('settings', patch);
-      setSettings(result.settings);
-    } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), 'error');
-      await load();
-    }
+  const closeSettings = () => {
+    void settingsEditor.close();
+    setSettingsOpen(false);
   };
 
   const detectNow = async (family: 4 | 6) => {
@@ -640,34 +637,36 @@ export function DdnsPage() {
       {/* 动态域名自身的运行参数 */}
       <Modal
         open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
+        onClose={closeSettings}
         title={t('ddns.pageSettings')}
         size="lg"
-        footer={<Button variant="primary" size="sm" onClick={() => setSettingsOpen(false)}>{t('common.done')}</Button>}
+        footer={<Button variant="primary" size="sm" onClick={closeSettings}>{t('common.done')}</Button>}
       >
-        {settingsDraft ? (
+        {settingsEditor.draft ? (
           <div className="space-y-4">
             <label className="flex items-center gap-2 text-[12px] text-muted">
               <Switch
-                checked={settingsDraft.ddnsEnabled}
-                onChange={(value) => { void patchSettings({ ddnsEnabled: value }); }}
+                checked={settingsEditor.draft.ddnsEnabled}
+                onChange={(value) => { settingsEditor.patch({ ddnsEnabled: value }); }}
               />
               {t('settings.ddnsEnabled')}
             </label>
 
             <div className="grid gap-3 sm:grid-cols-2">
-              <TextInput
+              <NumberInput
                 label={t('settings.ddnsInterval')}
-                value={String(settingsDraft.ddnsIntervalSeconds)}
-                onChange={(value) => { void patchSettings({ ddnsIntervalSeconds: Number(value) || 300 }); }}
-                type="number"
+                value={settingsEditor.draft.ddnsIntervalSeconds}
+                min={30}
+                max={86400}
+                onChange={(value) => settingsEditor.patch({ ddnsIntervalSeconds: value })}
                 hint={t('ddns.intervalHint')}
               />
-              <TextInput
+              <NumberInput
                 label={t('settings.confirmRounds')}
-                value={String(settingsDraft.ddnsConfirmRounds ?? 2)}
-                onChange={(value) => { void patchSettings({ ddnsConfirmRounds: Number(value) || 2 }); }}
-                type="number"
+                value={settingsEditor.draft.ddnsConfirmRounds ?? 2}
+                min={1}
+                max={10}
+                onChange={(value) => settingsEditor.patch({ ddnsConfirmRounds: value })}
                 hint={t('settings.confirmRoundsHint')}
               />
             </div>
@@ -677,20 +676,20 @@ export function DdnsPage() {
               <p className="text-[10px] leading-relaxed text-muted/70">{t('settings.ipSourcesHint')}</p>
               <ListInput
                 label="IPv4"
-                value={settingsDraft.ipSourcesV4}
+                value={settingsEditor.draft.ipSourcesV4}
                 parse={splitLines}
                 format={joinLines}
-                onChange={(ipSourcesV4) => { void patchSettings({ ipSourcesV4 }); }}
+                onChange={(ipSourcesV4) => { settingsEditor.patch({ ipSourcesV4 }); }}
                 textarea
                 rows={4}
                 mono
               />
               <ListInput
                 label="IPv6"
-                value={settingsDraft.ipSourcesV6}
+                value={settingsEditor.draft.ipSourcesV6}
                 parse={splitLines}
                 format={joinLines}
-                onChange={(ipSourcesV6) => { void patchSettings({ ipSourcesV6 }); }}
+                onChange={(ipSourcesV6) => { settingsEditor.patch({ ipSourcesV6 }); }}
                 textarea
                 rows={3}
                 mono
@@ -709,16 +708,16 @@ export function DdnsPage() {
             <div className="grid gap-3 sm:grid-cols-2">
               <TextInput
                 label={t('settings.ipInterface')}
-                value={settingsDraft.ipInterface}
-                onChange={(value) => { void patchSettings({ ipInterface: value }); }}
+                value={settingsEditor.draft.ipInterface}
+                onChange={(value) => { settingsEditor.patch({ ipInterface: value }); }}
                 placeholder="bond1-ovs"
                 hint={t('settings.ipInterfaceHint')}
                 mono
               />
               <TextInput
                 label={t('settings.publicIpOverride')}
-                value={settingsDraft.publicIpOverride}
-                onChange={(value) => { void patchSettings({ publicIpOverride: value }); }}
+                value={settingsEditor.draft.publicIpOverride}
+                onChange={(value) => { settingsEditor.patch({ publicIpOverride: value }); }}
                 hint={t('settings.publicIpOverrideHint')}
                 mono
               />
