@@ -42,6 +42,7 @@
   - **HTTP-01**：应用临时监听 80 端口提供 `/.well-known/acme-challenge/`，端口可配置。
 - 密钥类型 ECDSA P-256 或 RSA 2048。
 - 到期前按设置的阈值（默认 30 天）自动续签，每 6 小时检查一次；可关闭自动续签。
+- 签发与批量检查在后台执行，接口立即返回，页面自动刷新状态。
 - 另外支持手动上传 PEM、或引用 NAS 上的证书/私钥文件路径（路径证书可随时重新读取）。
 - 证书列表显示签发机构、生效时间、到期时间与剩余天数；可下载证书与私钥（仅管理员）。
 - 证书私钥写在数据目录下的 `certificates/*.key`，权限 `0600`，不写入 JSON 存储。
@@ -214,8 +215,8 @@ node --test backend/test/frp-integration.test.js
 | POST | `/ddns/:id/sync` `/ddns/run` | 同步单条 / 全部 |
 | GET/POST | `/certificates` | 证书列表 / 新增 |
 | PATCH/DELETE | `/certificates/:id` | 修改 / 删除 |
-| POST | `/certificates/:id/issue` | 立即签发或续签 |
-| POST | `/certificates/check` | 按续签窗口检查全部 ACME 证书，临近过期即续签 |
+| POST | `/certificates/:id/issue` | 立即签发或续签（异步，返回 202） |
+| POST | `/certificates/check` | 按续签窗口检查全部 ACME 证书，临近过期即续签（异步，返回 202） |
 | POST | `/certificates/:id/refresh` | 重新读取路径证书 |
 | GET | `/certificates/:id/download?type=crt\|key` | 下载证书或私钥 |
 | GET/POST | `/web` | Web 规则列表 / 新增 |

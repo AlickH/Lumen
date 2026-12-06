@@ -68,7 +68,6 @@ export function formatRelative(
   if (!timestamp) return t('common.never');
   const seconds = Math.max(0, Math.round((now - timestamp) / 1000));
   if (seconds < 45) return t('time.justNow');
-  if (seconds < 3600) return t('time.seconds', { count: Math.max(1, Math.round(seconds / 60)) * 60 });
   if (seconds < 86400) return formatDuration(seconds, t);
   return formatDateTime(timestamp);
 }

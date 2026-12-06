@@ -34,7 +34,7 @@ export function Topbar({ onOpenMobile }: { onOpenMobile: () => void }) {
       <div className="ml-auto flex items-center gap-2 sm:gap-3">
         <div className="hidden items-center gap-2 rounded-md border border-line/10 bg-surface2/70 px-2.5 py-1 text-[11px] text-muted md:flex">
           <Activity className="h-3 w-3 text-accent" />
-          <span className="tabular text-ink/80">{summary?.webActive ?? 0}</span>
+          <span className="tabular text-ink/80">{status?.proxyStats.listeners ?? 0}</span>
           <span className="text-muted/70">{t('overview.listeners')}</span>
         </div>
 

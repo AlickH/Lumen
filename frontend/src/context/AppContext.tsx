@@ -111,8 +111,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const bootError = mePoll.error && !denied ? mePoll.error : null;
   const retryBoot = useCallback(async () => {
-    await mePoll.refresh();
-    if (mePoll.data) await statusPoll.refresh();
+    const user = await mePoll.refresh();
+    if (user) await statusPoll.refresh();
   }, [mePoll, statusPoll]);
 
   const value = useMemo<AppContextValue>(
