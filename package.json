@@ -1,6 +1,6 @@
 {
   "name": "lumen",
-  "version": "1.16.0",
+  "version": "1.16.1",
   "private": true,
   "description": "Dynamic DNS, reverse proxy, ACME certificates and FRP client for fnOS",
   "scripts": {

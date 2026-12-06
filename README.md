@@ -149,8 +149,8 @@ node scripts/build.mjs --arch=x86
 产物：
 
 ```text
-dist/lumen_1.0.3_x86.fpk
-dist/lumen_1.0.3_arm.fpk
+dist/lumen_<version>_x86.fpk
+dist/lumen_<version>_arm.fpk
 dist/SHA256SUMS
 ```
 

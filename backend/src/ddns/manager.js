@@ -289,6 +289,8 @@ class DdnsManager {
     clearTimeout(this.immediateTimer);
     this.immediateTimer = setTimeout(() => {
       this.immediateTimer = null;
+      // 配置在防抖窗口内被删掉时静默跳过，不必记一条「不存在」的错误。
+      if (profileId && !this.store.get(profileId)) return;
       const task = profileId ? this.runProfile(profileId) : this.runAll();
       Promise.resolve(task).catch((error) => {
         this.logger.error('ddns', `立即同步失败：${error.message}`);
